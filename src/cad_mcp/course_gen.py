@@ -445,27 +445,40 @@ def _write_coloured_glb(
 
 
 def _glb_for(
-    parts: list[_Part], bboxes: list[dict[str, float] | None], out: Path
+    parts: list[_Part],
+    bboxes: list[dict[str, float] | None],
+    out: Path,
+    *,
+    gzip_cap: int = GZIP_CAP_BYTES,
+    raw_cap: int | None = None,
+    steps: tuple[float, ...] = _TESS_STEPS,
 ) -> tuple[int, int]:
     """Export *parts* to one GLB at *out*; return (raw bytes, gzipped bytes).
 
     Tessellation is relative to the whole model's size. Tries each step
-    in turn and keeps the first GLB under the cap; raises ``ValueError``
-    when even the coarsest is too big.
+    in turn and keeps the first GLB within *gzip_cap* (and *raw_cap*, the
+    on-disk size, when given); raises ``ValueError`` when even the
+    coarsest is too big.
     """
     diagonal = _union_diagonal(bboxes)
-    gz = 0
-    for fraction in _TESS_STEPS:
+    raw = gz = 0
+    for fraction in steps:
         linear = max(diagonal * fraction, _TESS_MIN_LINEAR_MM)
         _write_coloured_glb(parts, out, linear)
         data = out.read_bytes()
+        raw = len(data)
         gz = len(gzip.compress(data, compresslevel=9, mtime=0))
-        if gz <= GZIP_CAP_BYTES:
-            return len(data), gz
+        if gz <= gzip_cap and (raw_cap is None or raw <= raw_cap):
+            return raw, gz
     out.unlink(missing_ok=True)
+    if raw_cap is not None and raw > raw_cap:
+        raise ValueError(
+            f"GLB is {raw} bytes on disk even at the coarsest tessellation; "
+            f"the cap is {raw_cap}"
+        )
     raise ValueError(
         f"GLB is {gz} bytes gzipped even at the coarsest tessellation; "
-        f"the cap is {GZIP_CAP_BYTES}"
+        f"the cap is {gzip_cap}"
     )
 
 

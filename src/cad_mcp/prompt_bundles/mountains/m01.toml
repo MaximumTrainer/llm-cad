@@ -1,0 +1,14 @@
+# Mountain kit recipe m01 (llm-cad #46).
+id = "m01"
+name = "Alpine granite"
+region = "European Alps"
+biome = "alpine"
+width_m = [1200, 2000]
+height_m = [450, 700]
+silhouette = "Jagged, steep granite spires and a serrated main ridge with one dominant horn-shaped peak; heavy snow on the upper third, cut by dark rock ribs."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+granite = "#8A8580"
+shadow-rock = "#5F5B57"
+snow = "#EEF1F4"

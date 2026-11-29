@@ -1,0 +1,19 @@
+# The distant-mountain kit (llm-cad #46, virtualrow #891 §2 / #957 / #959).
+# One-shot and course-agnostic: nine named silhouettes, region-tagged,
+# which virtualrow's SILHOUETTE_CATALOGUE binds per biome.
+
+name = "mountains"
+description = "Distant mountain silhouettes for the virtualrow horizon (tier-m)"
+
+# Licence of the generated GLBs, written to the LICENSES.md fragment.
+licence = "CC0-1.0"
+author = "llm-cad generate-mountain-kit (MaximumTrainer/llm-cad)"
+
+# Shape guidance, in metres, repeated to the model in the system prompt.
+[lod0]
+min_width_m = 1000
+max_width_m = 2000
+max_depth_m = 300
+
+[lod1]
+max_depth_m = 150

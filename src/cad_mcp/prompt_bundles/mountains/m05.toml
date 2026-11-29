@@ -1,0 +1,14 @@
+# Mountain kit recipe m05 (llm-cad #46).
+id = "m05"
+name = "Appalachian haze"
+region = "Appalachian Mountains"
+biome = "temperate"
+width_m = [1600, 2000]
+height_m = [200, 350]
+silhouette = "Long, worn, gently undulating ridgelines with no sharp peaks, stacked in three receding layers that get paler and bluer with distance."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+near-ridge = "#3E5A48"
+haze-ridge = "#5F7186"
+far-ridge = "#8496AB"

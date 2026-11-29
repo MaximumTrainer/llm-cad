@@ -217,6 +217,25 @@ calls an OpenAI-compatible `/chat/completions` endpoint, OpenRouter by default
 `LLM_CAD_MODEL_PROVIDER=anthropic|openai-compatible` overrides the choice. With
 the same model replies the output is byte-identical; see SPEC §10.5.
 
+### Mountain kit
+
+`llm-cad generate-mountain-kit` builds virtualrow's nine distant-mountain
+silhouettes, `m01`..`m09`, from the `mountains/` prompt bundle in
+`src/cad_mcp/prompt_bundles/`.
+
+```bash
+uv run llm-cad generate-mountain-kit --out out/ \
+  [--model <id>] [--seed 0] [--only m01,m02] [--stub]
+```
+
+Each model is written as `<id>.glb` (LOD0 ridge card, at most 450 KB on disk
+and 500 KB gzipped) and `<id>.lod1.glb` (LOD1 silhouette plane, at most
+150 KB), only when both fit. The run also writes `report.json` and a
+`LICENSES.md` fragment. Each model's seed is a hash of `--seed` and its id, so
+`m01` keeps its silhouette across runs. `--stub` writes placeholder GLBs with
+no key and no model call, for offline pipeline tests. Key, provider, default
+model and exit codes are as for `generate-course`; see SPEC §10.6.
+
 ## Development
 
 ```bash

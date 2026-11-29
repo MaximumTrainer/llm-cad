@@ -1,0 +1,14 @@
+# Mountain kit recipe m04 (llm-cad #46).
+id = "m04"
+name = "Scandinavian fjord"
+region = "Norwegian fjords"
+biome = "coastal"
+width_m = [1000, 1600]
+height_m = [350, 600]
+silhouette = "Sheer cliff walls dropping almost vertically to the water at both ends, a flat-topped plateau between them with thin snow; a narrow spruce band at the foot."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+cliff = "#5C6066"
+spruce = "#2F4A3C"
+snow = "#E6EAEE"
