@@ -23,7 +23,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from cad_mcp import course_gen
+from cad_mcp import course_gen, mountain_kit_gen
 from cad_mcp.llm_client import (
     ANTHROPIC_DEFAULT_MODEL,
     API_KEY_ENV,
@@ -103,6 +103,49 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="most models to generate (default: 3)",
     )
+
+    kit = sub.add_parser(
+        "generate-mountain-kit",
+        help="generate the nine distant-mountain silhouette GLBs",
+        description=(
+            "Generate m01.glb .. m09.glb (nine biomes) into --out. Reads the "
+            f"model API key from {API_KEY_ENV}. Exit 0 when at least one GLB "
+            "was written, 1 when nothing usable was produced, 2 when the run "
+            "could not start."
+        ),
+    )
+    kit.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        metavar="DIR",
+        help="directory to write <id>.glb into",
+    )
+    kit.add_argument(
+        "--model",
+        default=None,
+        metavar="ID",
+        help=(
+            f"model id (default: {ANTHROPIC_DEFAULT_MODEL} with an Anthropic "
+            f"key, else {DEFAULT_MODEL} via OpenRouter)"
+        ),
+    )
+    kit.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        metavar="INT",
+        help="parent seed; per-id seeds are derived stably (default: 0)",
+    )
+    kit.add_argument(
+        "--only",
+        default=None,
+        metavar="LIST",
+        help="comma-separated subset of ids, e.g. 'm01,m02' (default: all nine)",
+    )
+    # Undocumented offline path: write minimal-valid GLB stubs for each id
+    # without calling the model. Used by the test suite.
+    kit.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -163,12 +206,85 @@ def generate_course(args: argparse.Namespace, client: ModelClient | None = None)
     return EXIT_NOTHING_USABLE
 
 
+def _parse_only(raw: str | None) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    ids = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return ids or None
+
+
+def generate_mountain_kit(
+    args: argparse.Namespace, client: ModelClient | None = None
+) -> int:
+    only = _parse_only(args.only)
+    if args.stub:
+        try:
+            result = mountain_kit_gen.generate_kit_stub(args.out, only=only)
+        except ValueError as exc:
+            print(f"llm-cad: {exc}. Nothing was written.", file=sys.stderr)
+            return EXIT_USAGE
+        for outcome in result.outcomes:
+            print(f"wrote {outcome.filename} (stub)")
+        return EXIT_OK if result.written else EXIT_NOTHING_USABLE
+
+    if client is None:
+        key = api_key_from_env()
+        if key is None:
+            print(
+                f"llm-cad: {API_KEY_ENV} is not set; refusing to run. "
+                "Nothing was written.",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        try:
+            provider = provider_for(key)
+        except ValueError as exc:
+            print(f"llm-cad: {exc}. Nothing was written.", file=sys.stderr)
+            return EXIT_USAGE
+        client = (
+            AnthropicClient(key)
+            if provider == PROVIDER_ANTHROPIC
+            else OpenAICompatibleClient(key)
+        )
+        if args.model is None:
+            args.model = default_model_for(provider)
+    elif args.model is None:
+        args.model = DEFAULT_MODEL
+
+    try:
+        result = mountain_kit_gen.generate_kit(
+            args.out,
+            client=client,
+            model=args.model,
+            seed=args.seed,
+            only=only,
+        )
+    except ValueError as exc:
+        print(f"llm-cad: {exc}. Nothing was written.", file=sys.stderr)
+        return EXIT_USAGE
+
+    for outcome in result.outcomes:
+        if outcome.filename:
+            print(f"wrote {outcome.filename} ({outcome.glb_gzip_bytes} B gzipped)")
+        else:
+            print(f"failed {outcome.id}: {outcome.error}", file=sys.stderr)
+
+    if result.written:
+        return EXIT_OK
+    print(
+        "llm-cad: no usable mountain models were produced.", file=sys.stderr
+    )
+    return EXIT_NOTHING_USABLE
+
+
 def main(
     argv: Sequence[str] | None = None, *, client: ModelClient | None = None
 ) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "generate-course":
         return generate_course(args, client)
+    if args.command == "generate-mountain-kit":
+        return generate_mountain_kit(args, client)
     return EXIT_USAGE  # pragma: no cover - argparse enforces the choices
 
 
