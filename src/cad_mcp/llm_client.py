@@ -40,15 +40,18 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "anthropic/claude-sonnet-5"
 # The Anthropic default: the current Opus.
 ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
-# Room for adaptive thinking plus a CadQuery reply, still non-streaming.
-# High-effort thinking on claude-opus-5-5 can eat most of a smaller budget
-# before the first JSON byte, truncating multi-part replies (the mountain
-# kit's lod0+lod1 payload hit `max_tokens` on 3/9 recipes at 16 000).
-# 21 000 is the ceiling the Anthropic SDK permits without switching the
-# transport to streaming (`128 000 * 600 / 3 600`, via
-# ``_calculate_nonstreaming_timeout``), and leaves ~5 000 more tokens of
-# headroom for thinking than the previous 16 000.
-ANTHROPIC_MAX_TOKENS = 21000
+# Room for adaptive thinking plus a CadQuery reply. The transport is
+# streaming, because the non-streaming ceiling (``128 000 * 600 / 3 600 =
+# 21 333`` tokens, via the SDK's ``_calculate_nonstreaming_timeout``)
+# combined with the 180 s request timeout is not enough for high-effort
+# thinking on claude-opus-5-5: the mountain kit's lod0+lod1 payload hit
+# ``max_tokens`` on 3/9 recipes at 16 000, one recipe still truncated at
+# 21 000, and another timed out before any text byte arrived (virtualrow
+# run 46310400791). Streaming lifts both caps: no total-request timeout,
+# and ``max_tokens`` can be sized for the real reply plus thinking.
+# 64 000 is comfortable headroom for Opus's adaptive-thinking budget plus
+# ~5 000 tokens of CadQuery for the mountain kit.
+ANTHROPIC_MAX_TOKENS = 64000
 # Writing CadQuery that runs first time is intelligence-sensitive work.
 ANTHROPIC_EFFORT: Final = "high"
 # Server-side fallback on a policy decline (Messages API beta).
@@ -101,7 +104,8 @@ def default_model_for(provider: str) -> str:
 
 
 class AnthropicClient:
-    """Claude through the Anthropic Messages API.
+    """Claude through the Anthropic Messages API, over a streaming
+    connection.
 
     System turns become the top-level ``system`` prompt; the rest of the
     conversation passes through unchanged. Thinking is adaptive (always on
@@ -110,6 +114,13 @@ class AnthropicClient:
     no ``seed``, so *seed* is accepted for the protocol and not sent: as
     with any provider, byte-identical output is guaranteed for the
     pipeline after the reply, not for the reply itself.
+
+    Streaming is not for incremental delivery here — the caller only gets
+    the full reply — it is what lifts the non-streaming total-request
+    timeout (180 s) and the matching ``max_tokens`` ceiling that
+    high-effort thinking on claude-opus-5-5 was bouncing against (see
+    ``ANTHROPIC_MAX_TOKENS``). The final assembled message is returned
+    once the model's ``message_stop`` event arrives.
 
     The SDK retries 408/409/429/5xx and connection errors itself. Errors
     are reported by type and status only, so nothing from the request
@@ -135,7 +146,7 @@ class AnthropicClient:
             if m["role"] != "system"
         ]
         try:
-            response = self._client.beta.messages.create(
+            with self._client.beta.messages.stream(
                 model=model,
                 max_tokens=ANTHROPIC_MAX_TOKENS,
                 messages=conversation,
@@ -143,7 +154,8 @@ class AnthropicClient:
                 betas=[ANTHROPIC_FALLBACK_BETA],
                 fallbacks="default",
                 system=system or anthropic.omit,
-            )
+            ) as stream:
+                response = stream.get_final_message()
         except anthropic.APIStatusError as exc:
             raise ModelError(
                 f"model request returned HTTP {exc.status_code} ({type(exc).__name__})"
@@ -156,6 +168,12 @@ class AnthropicClient:
             category = getattr(details, "category", None)
             raise ModelError(f"model declined the request (category: {category})")
         text = "".join(block.text for block in response.content if block.type == "text")
+        if response.stop_reason == "max_tokens":
+            # Even with streaming the cap exists; surface it by name so a
+            # truncated reply is not reported as "not a JSON object".
+            raise ModelError(
+                f"model reply was truncated at max_tokens={ANTHROPIC_MAX_TOKENS}"
+            )
         if not text.strip():
             raise ModelError(
                 f"model returned an empty reply (stop_reason: {response.stop_reason})"

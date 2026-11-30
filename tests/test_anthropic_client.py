@@ -44,6 +44,98 @@ def _reply(text: str, stop_reason: str = "end_turn", **extra: Any) -> dict[str, 
     }
 
 
+def _sse(events: list[tuple[str, dict[str, Any]]]) -> bytes:
+    """Serialise ``(event_name, data_object)`` pairs as an SSE body."""
+    return b"".join(
+        f"event: {name}\ndata: {json.dumps(data)}\n\n".encode() for name, data in events
+    )
+
+
+def _sse_from_reply(payload: dict[str, Any]) -> bytes:
+    """Build the SSE event stream that the Messages API would emit for
+    ``payload`` (the response body :func:`_reply` builds). The SDK's
+    stream parser reassembles the same message, so a test that was
+    asserting against the create() JSON body is just a rewrap away."""
+    content = list(payload.get("content", []))
+    skeleton = {
+        **{k: v for k, v in payload.items() if k != "content"},
+        "content": [],
+    }
+    stop_reason = payload.get("stop_reason")
+    stop_details = payload.get("stop_details")
+    events: list[tuple[str, dict[str, Any]]] = [
+        ("message_start", {"type": "message_start", "message": skeleton})
+    ]
+    for index, block in enumerate(content):
+        if block.get("type") == "text":
+            events.append(
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": index,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                )
+            )
+            text = block.get("text", "")
+            if text:
+                events.append(
+                    (
+                        "content_block_delta",
+                        {
+                            "type": "content_block_delta",
+                            "index": index,
+                            "delta": {"type": "text_delta", "text": text},
+                        },
+                    )
+                )
+            events.append(
+                ("content_block_stop", {"type": "content_block_stop", "index": index})
+            )
+        elif block.get("type") == "thinking":
+            events.append(
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": index,
+                        "content_block": {
+                            "type": "thinking",
+                            "thinking": "",
+                            "signature": block.get("signature", ""),
+                        },
+                    },
+                )
+            )
+            events.append(
+                ("content_block_stop", {"type": "content_block_stop", "index": index})
+            )
+    delta: dict[str, Any] = {"stop_reason": stop_reason, "stop_sequence": None}
+    if stop_details is not None:
+        delta["stop_details"] = stop_details
+    events.append(
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": delta,
+                "usage": payload.get("usage", {"output_tokens": 0}),
+            },
+        )
+    )
+    events.append(("message_stop", {"type": "message_stop"}))
+    return _sse(events)
+
+
+def _streaming_response(payload: dict[str, Any]) -> httpx2.Response:
+    return httpx2.Response(
+        200,
+        content=_sse_from_reply(payload),
+        headers={"content-type": "text/event-stream"},
+    )
+
+
 def _client(handler: Any) -> AnthropicClient:
     sdk = anthropic.Anthropic(
         api_key=KEY,
@@ -68,7 +160,7 @@ def test_sends_system_on_top_and_the_rest_unchanged() -> None:
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        return httpx2.Response(200, json=_reply("result = 1"))
+        return _streaming_response(_reply("result = 1"))
 
     text = _client(handler).complete(
         CONVERSATION, model=ANTHROPIC_DEFAULT_MODEL, seed=7
@@ -83,6 +175,10 @@ def test_sends_system_on_top_and_the_rest_unchanged() -> None:
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
     assert body["output_config"] == {"effort": "high"}
     assert body["fallbacks"] == "default"
+    # Streaming is on, so the Messages API has no total-request timeout
+    # that could kill high-effort thinking, and ``max_tokens`` is not
+    # held under the non-streaming ceiling (SPEC 10.5).
+    assert body["stream"] is True
     # No sampling parameters: the current models reject them.
     assert "seed" not in body and "temperature" not in body
     assert "server-side-fallback-2026-07-01" in request.headers["anthropic-beta"]
@@ -97,7 +193,7 @@ def test_joins_only_the_text_blocks() -> None:
             {"type": "text", "text": "part one "},
             {"type": "text", "text": "part two"},
         ]
-        return httpx2.Response(200, json=payload)
+        return _streaming_response(payload)
 
     assert (
         _client(handler).complete(CONVERSATION, model="m", seed=0)
@@ -107,9 +203,8 @@ def test_joins_only_the_text_blocks() -> None:
 
 def test_a_refusal_is_a_model_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
-            200,
-            json=_reply(
+        return _streaming_response(
+            _reply(
                 "",
                 "refusal",
                 stop_details={
@@ -117,7 +212,7 @@ def test_a_refusal_is_a_model_error() -> None:
                     "category": "cyber",
                     "explanation": "x",
                 },
-            ),
+            )
         )
 
     with pytest.raises(ModelError, match=r"declined.*cyber"):
@@ -126,9 +221,21 @@ def test_a_refusal_is_a_model_error() -> None:
 
 def test_an_empty_reply_is_a_model_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json=_reply("", "max_tokens"))
+        return _streaming_response(_reply("", "end_turn"))
 
-    with pytest.raises(ModelError, match=r"empty reply.*max_tokens"):
+    with pytest.raises(ModelError, match=r"empty reply.*end_turn"):
+        _client(handler).complete(CONVERSATION, model="m", seed=0)
+
+
+def test_a_truncated_reply_is_a_model_error_naming_max_tokens() -> None:
+    """A ``max_tokens`` stop gets its own error, so a truncated JSON
+    reply is not reported as 'not a JSON object' downstream (the
+    mountain-kit regression that motivated streaming, virtualrow #959)."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return _streaming_response(_reply('{"lod0":[{"name":"ridge"', "max_tokens"))
+
+    with pytest.raises(ModelError, match=r"truncated at max_tokens"):
         _client(handler).complete(CONVERSATION, model="m", seed=0)
 
 
