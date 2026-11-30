@@ -40,15 +40,15 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "anthropic/claude-sonnet-5"
 # The Anthropic default: the current Opus.
 ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
-# Room for adaptive thinking plus a CadQuery reply, still non-streaming.
-# High-effort thinking on claude-opus-5-5 can eat most of a smaller budget
-# before the first JSON byte, truncating multi-part replies (the mountain
-# kit's lod0+lod1 payload hit `max_tokens` on 3/9 recipes at 16 000).
-# 21 000 is the ceiling the Anthropic SDK permits without switching the
-# transport to streaming (`128 000 * 600 / 3 600`, via
-# ``_calculate_nonstreaming_timeout``), and leaves ~5 000 more tokens of
-# headroom for thinking than the previous 16 000.
-ANTHROPIC_MAX_TOKENS = 21000
+# Room for adaptive thinking plus a CadQuery reply. High-effort thinking
+# on claude-opus-5-5 can burn most of a smaller budget before the first
+# JSON byte, so the mountain kit's lod0+lod1 payload kept hitting
+# `max_tokens` (empty reply) and truncated JSON at 16 000, and even at
+# 21 000. 32 000 is the current claude-opus-5-5 output ceiling; the
+# client streams so the non-streaming 10-minute timeout check does not
+# refuse it (``_calculate_nonstreaming_timeout`` caps a blocking request
+# at ~21 333 but streaming lifts that).
+ANTHROPIC_MAX_TOKENS = 32000
 # Writing CadQuery that runs first time is intelligence-sensitive work.
 ANTHROPIC_EFFORT: Final = "high"
 # Server-side fallback on a policy decline (Messages API beta).
@@ -135,7 +135,7 @@ class AnthropicClient:
             if m["role"] != "system"
         ]
         try:
-            response = self._client.beta.messages.create(
+            with self._client.beta.messages.stream(
                 model=model,
                 max_tokens=ANTHROPIC_MAX_TOKENS,
                 messages=conversation,
@@ -143,7 +143,8 @@ class AnthropicClient:
                 betas=[ANTHROPIC_FALLBACK_BETA],
                 fallbacks="default",
                 system=system or anthropic.omit,
-            )
+            ) as stream:
+                response = stream.get_final_message()
         except anthropic.APIStatusError as exc:
             raise ModelError(
                 f"model request returned HTTP {exc.status_code} ({type(exc).__name__})"
