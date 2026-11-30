@@ -41,7 +41,14 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-5"
 # The Anthropic default: the current Opus.
 ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
 # Room for adaptive thinking plus a CadQuery reply, still non-streaming.
-ANTHROPIC_MAX_TOKENS = 16000
+# High-effort thinking on claude-opus-5-5 can eat most of a smaller budget
+# before the first JSON byte, truncating multi-part replies (the mountain
+# kit's lod0+lod1 payload hit `max_tokens` on 3/9 recipes at 16 000).
+# 21 000 is the ceiling the Anthropic SDK permits without switching the
+# transport to streaming (`128 000 * 600 / 3 600`, via
+# ``_calculate_nonstreaming_timeout``), and leaves ~5 000 more tokens of
+# headroom for thinking than the previous 16 000.
+ANTHROPIC_MAX_TOKENS = 21000
 # Writing CadQuery that runs first time is intelligence-sensitive work.
 ANTHROPIC_EFFORT: Final = "high"
 # Server-side fallback on a policy decline (Messages API beta).
