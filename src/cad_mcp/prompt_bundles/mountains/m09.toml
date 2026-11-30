@@ -1,0 +1,14 @@
+# Mountain kit recipe m09 (llm-cad #46).
+id = "m09"
+name = "UK rolling moor"
+region = "Dartmoor and the Pennines"
+biome = "temperate"
+width_m = [1600, 2000]
+height_m = [120, 250]
+silhouette = "Low, broad, rolling moorland with soft rounded swells and one or two small granite tors breaking the skyline; very gentle, wider than it is tall by far."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+moor-grass = "#7C8A55"
+heather = "#6B5866"
+peat = "#4A3B2E"

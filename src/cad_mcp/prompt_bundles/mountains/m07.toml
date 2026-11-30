@@ -1,0 +1,14 @@
+# Mountain kit recipe m07 (llm-cad #46).
+id = "m07"
+name = "Volcanic cone"
+region = "Volcanic arc"
+biome = "alpine"
+width_m = [1200, 2000]
+height_m = [500, 800]
+silhouette = "One near-symmetrical stratovolcano cone with a flattened, slightly notched crater rim; long concave flanks to the base, a snow cap on the top quarter, a low parasitic cone on one flank."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+basalt = "#3F3A38"
+ash = "#6B625C"
+snow = "#E9E9E6"

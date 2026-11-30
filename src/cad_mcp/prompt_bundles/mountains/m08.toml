@@ -1,0 +1,14 @@
+# Mountain kit recipe m08 (llm-cad #46).
+id = "m08"
+name = "South-west mesa"
+region = "American South-west"
+biome = "arid"
+width_m = [1400, 2000]
+height_m = [200, 400]
+silhouette = "Flat-topped mesas and one butte with near-vertical caprock walls above long talus slopes; perfectly level tops, sharp corners, sage scrub at the base."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+sandstone = "#B5653E"
+caprock = "#8E4E32"
+sage = "#9AA07A"

@@ -1,0 +1,14 @@
+# Mountain kit recipe m02 (llm-cad #46).
+id = "m02"
+name = "Rockies conifer"
+region = "North American Rockies"
+biome = "boreal"
+width_m = [1500, 2000]
+height_m = [400, 600]
+silhouette = "Broad, blocky peaks above a long dark conifer skirt; the treeline is a ragged band about a third of the way up, rock and patchy snow above it."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+conifer = "#3A5E4A"
+rock = "#7E7A72"
+snow = "#E8ECEF"

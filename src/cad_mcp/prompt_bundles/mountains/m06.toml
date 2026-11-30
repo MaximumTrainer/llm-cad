@@ -1,0 +1,14 @@
+# Mountain kit recipe m06 (llm-cad #46).
+id = "m06"
+name = "Mediterranean sun-bleached"
+region = "Mediterranean coast"
+biome = "coastal"
+width_m = [1000, 1600]
+height_m = [250, 450]
+silhouette = "Pale limestone massif with a few terraced steps and blunt, sun-bleached summits; low dark scrub in patches along the lower slopes."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+limestone = "#D8CFBF"
+scrub = "#8A8A5C"
+terra = "#B07A55"

@@ -395,5 +395,59 @@ llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed 
 
 Tests: `tests/test_generate_course.py`, with the model stubbed.
 
+### 10.6 Headless mountain kit (`llm-cad generate-mountain-kit`)
+
+A second `llm-cad` subcommand for virtualrow's one-shot mountain kit
+(llm-cad #46, virtualrow #957 / #959): nine distant-mountain silhouettes,
+`m01`..`m09`, that replace the sky shader's procedural horizon ridge.
+Course-agnostic, so it has its own prompt bundle instead of a course file.
+It adds no MCP tool.
+
+```
+llm-cad generate-mountain-kit --out <dir> [--model <id>] [--seed <int>] [--only <id,id,...>] [--stub]
+```
+
+- K1: **Bundle.** `src/cad_mcp/prompt_bundles/mountains/`: `kit.toml`
+  (licence, author, LOD shape limits), `system.md` (the system prompt) and
+  one recipe per model, `m01.toml`..`m09.toml` (name, region, biome, width
+  and height in metres, palette, silhouette note). The nine are Alpine
+  granite, Rockies conifer, Scottish highland, Scandinavian fjord,
+  Appalachian haze, Mediterranean sun-bleached, volcanic cone, South-west
+  mesa and UK rolling moor.
+- K2: **Model.** One call per model returns `{"lod0": [parts], "lod1":
+  [parts]}`: LOD0 is a 1-2 km ridge card of a few stepped layers, LOD1 a
+  single silhouette plane at most 150 m deep with the same skyline. Key,
+  provider and default model are exactly as H2 (`claude-opus-5-5` with an
+  Anthropic key); `--model` overrides.
+- K3: **Execution.** As H3: every part runs through `sandbox.py`, with one
+  repair call on failure. Each part's code is preceded by a one-line
+  preamble importing `math`, `random` and `numpy` (`np`) and defining
+  `SEED`.
+- K4: **Seed.** Each model's seed is the first 31 bits of
+  `sha256("<kit seed>:<id>")`, so a model gets the same seed in every run
+  and every `--only` subset. It is sent to the provider (where supported),
+  shown to the model, and defined in the code, whose only allowed
+  randomness is `random.Random(SEED)`.
+- K5: **Budgets.** LOD0 at most 450 KB on disk and 500 KB gzipped; LOD1 at
+  most 150 KB on disk. Tessellation scales with the model's size as H5,
+  with up to three steps; a LOD still over budget fails its model.
+- K6: **Output.** For each model whose two LODs both pass, `<id>.glb` (LOD0)
+  and `<id>.lod1.glb` (LOD1), coloured as H8 but from the recipe's palette
+  (the model's hex, else a palette keyword in the part name, else the
+  recipe's first colour). Always `report.json` (model, kit seed, per-model
+  seed, llm-cad SHA, per-LOD sizes, part colours, failures) and
+  `LICENSES.md`, a tier-m licence fragment with one row per written model
+  (the bundle's licence, CC0-1.0, and author). Writes go through
+  `cad_mcp.paths.safe_output_path`.
+- K7: **Stub.** `--stub` needs no key and makes no model call: it writes
+  every selected model's two files as a minimal, byte-stable glTF 2.0 GLB
+  with no geometry, plus the report and fragment, so a downstream pipeline
+  can run offline.
+- K8: **Exit codes and determinism.** As H6 (`2` also for an unknown
+  `--only` id) and H7.
+
+Tests: `tests/test_generate_mountain_kit.py`, with the model stubbed except
+one live test gated on `LLM_CAD_MODEL_API_KEY`.
+
 ## 11. v2+ backlog
 Parametric "tweak sliders" resource · STEP import + modify · multi-material 3MF · image-to-3D via Meshy `v1/image-to-3d` · undo/redo per part · assembly constraints solver (mate, align, offset).

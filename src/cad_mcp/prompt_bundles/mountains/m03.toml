@@ -1,0 +1,14 @@
+# Mountain kit recipe m03 (llm-cad #46).
+id = "m03"
+name = "Scottish highland"
+region = "Scottish Highlands"
+biome = "temperate"
+width_m = [1200, 1800]
+height_m = [200, 350]
+silhouette = "Rounded, glaciated munros with long smooth shoulders and one corrie notch; treeless, low and wide, layered heather over bracken."
+
+# Part-name keyword -> colour; the first entry is the default.
+[palette]
+heather = "#6E5A6B"
+bracken = "#8B6B3E"
+granite = "#6F6A64"
