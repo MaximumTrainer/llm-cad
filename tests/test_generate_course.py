@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -420,3 +421,178 @@ def test_max_models_and_per_model_failures(tmp_path: Path) -> None:
     assert not (out / "lake-quinsig-boathouse.glb").exists()
     placements = json.loads((out / "placements.json").read_text())
     assert [p["modelId"] for p in placements] == ["r-1-reed-bank"]
+
+
+# ----------------------------------------------------------------------
+# Textured scenery (issue #45): UVs, shared KTX2 materials and bark
+# ----------------------------------------------------------------------
+
+OAK_TRUNK = 'result = cq.Workplane("XY").circle(400).extrude(5000)\n'
+OAK_CANOPY = (
+    'result = cq.Workplane("XY").sphere(3000).translate((0, 0, 7000))\n'
+)
+
+TEXTURED_PLAN = {
+    "models": [
+        {
+            "slug": "brick-boathouse",
+            "role": "hero-landmark",
+            "description": "A red-brick boathouse with a slate roof.",
+            "parts": [
+                {"name": "brick walls", "code": BOATHOUSE_WALLS},
+                {"name": "roof", "colour": "#4A3F35", "code": BOATHOUSE_ROOF},
+                {"name": "boat bay doors", "code": BOATHOUSE_DOORS},
+            ],
+            "placement": {
+                "distanceAlongRouteMeters": 800,
+                "bankSide": "left",
+                "lateralOffsetMeters": 6,
+            },
+        },
+        {
+            "slug": "oak",
+            "role": "backdrop",
+            "description": "A single mature oak on the bank.",
+            "parts": [
+                {"name": "trunk", "code": OAK_TRUNK},
+                {"name": "canopy", "code": OAK_CANOPY},
+            ],
+            "placement": {
+                "distanceAlongRouteMeters": 1200,
+                "bankSide": "right",
+                "lateralOffsetMeters": 8,
+            },
+        },
+    ]
+}
+
+
+def _gltf(path: Path) -> dict[str, Any]:
+    data = path.read_bytes()
+    length = int.from_bytes(data[12:16], "little")
+    gltf: dict[str, Any] = json.loads(data[20 : 20 + length])
+    return gltf
+
+
+def _texture_uris(gltf: dict[str, Any], mesh_name: str) -> dict[str, Any] | None:
+    """The base-colour texture a mesh's material samples, as image uris
+    (``png`` is the plain ``source``, ``ktx2`` the KHR_texture_basisu one),
+    or None when the mesh is flat-coloured."""
+    mesh = next(m for m in gltf["meshes"] if m["name"] == mesh_name)
+    prim = mesh["primitives"][0]
+    pbr = gltf["materials"][prim["material"]]["pbrMetallicRoughness"]
+    ref = pbr.get("baseColorTexture")
+    if ref is None:
+        assert "TEXCOORD_0" not in prim["attributes"]
+        return None
+    assert "TEXCOORD_0" in prim["attributes"]
+    tex = gltf["textures"][ref["index"]]
+    uris: dict[str, Any] = {"png": gltf["images"][tex["source"]]["uri"]}
+    basisu = tex.get("extensions", {}).get("KHR_texture_basisu")
+    if basisu is not None:
+        uris["ktx2"] = gltf["images"][basisu["source"]]["uri"]
+    return uris
+
+
+def _uv_extent(path: Path, gltf: dict[str, Any], mesh_name: str) -> list[float]:
+    """Max - min of each UV component, from the TEXCOORD_0 accessor bounds."""
+    mesh = next(m for m in gltf["meshes"] if m["name"] == mesh_name)
+    acc = gltf["accessors"][mesh["primitives"][0]["attributes"]["TEXCOORD_0"]]
+    return [hi - lo for lo, hi in zip(acc["min"], acc["max"], strict=True)]
+
+
+@pytest.fixture(scope="module")
+def textured_run(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    base = tmp_path_factory.mktemp("textured-course")
+    fake = base / "bin" / "ktx"
+    fake.parent.mkdir()
+    fake.write_text(FAKE_KTX, encoding="utf-8")
+    fake.chmod(0o755)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("LLM_CAD_KTX", str(fake))
+        assert _run(base / "out", StubClient(TEXTURED_PLAN)) == cli.EXIT_OK
+    return base / "out"
+
+
+#: A stand-in for KhronosGroup's ``ktx`` CLI: writes the KTX2 identifier
+#: and then the source PNG, so the pipeline's wiring can be tested where
+#: the real encoder is not installed.
+FAKE_KTX = """\
+#!/usr/bin/env python3
+import sys
+if "--version" in sys.argv:
+    print("ktx version: fake-1.0")
+    sys.exit(0)
+src, dst = sys.argv[-2], sys.argv[-1]
+with open(src, "rb") as f, open(dst, "wb") as g:
+    g.write(b"\\xabKTX 20\\xbb\\r\\n\\x1a\\n" + f.read())
+"""
+
+
+@pytest.mark.geometry
+@pytest.mark.slow
+def test_course_has_a_textured_building_and_a_textured_tree(
+    textured_run: Path,
+) -> None:
+    out = textured_run
+    report = json.loads((out / "report.json").read_text())
+    assert report["failures"] == []
+
+    house = _gltf(out / "brick-boathouse.glb")
+    assert _texture_uris(house, "brick-walls") == {
+        "png": "textures/wall_brick.png",
+        "ktx2": "textures/wall_brick.ktx2",
+    }
+    assert _texture_uris(house, "roof") == {
+        "png": "textures/roof_slate.png",
+        "ktx2": "textures/roof_slate.ktx2",
+    }
+    # Doors have no texture family: they keep their flat colour.
+    assert _texture_uris(house, "boat-bay-doors") is None
+    assert "KHR_texture_basisu" in house["extensionsUsed"]
+    assert "KHR_texture_basisu" not in house.get("extensionsRequired", [])
+    # Textures are shared by uri, never embedded in the GLB.
+    assert all("uri" in img and "bufferView" not in img for img in house["images"])
+
+    # UVs are metres / 2.5: the 12 m-long wall spans 4.8 tiles across and
+    # its 6 m height at least 2.4 tiles up.
+    u, v = _uv_extent(out / "brick-boathouse.glb", house, "brick-walls")
+    assert u == pytest.approx(12 / 2.5, abs=0.05)
+    assert v >= 6 / 2.5 - 0.05
+
+    tree = _gltf(out / "oak.glb")
+    assert _texture_uris(tree, "trunk") == {
+        "png": "textures/bark_deciduous.png",
+        "ktx2": "textures/bark_deciduous.ktx2",
+    }
+    assert _texture_uris(tree, "canopy") is None
+    # Cylindrical: u wraps the 0.8 m-diameter trunk, v runs up its 5 m.
+    u, v = _uv_extent(out / "oak.glb", tree, "trunk")
+    assert u == pytest.approx(math.pi * 0.8 / 2.5, rel=0.1)
+    assert v == pytest.approx(5 / 2.5, rel=0.05)
+
+    # The shared set sits beside the GLBs, with a licence manifest.
+    textures = out / "textures"
+    for name in ("wall_brick", "roof_slate", "bark_deciduous"):
+        assert (textures / f"{name}.png").is_file()
+        assert (textures / f"{name}.ktx2").read_bytes()[:12] == (
+            b"\xabKTX 20\xbb\r\n\x1a\n"
+        )
+    sources = json.loads((textures / "SOURCES.json").read_text())
+    assert {t["licence"] for t in sources["textures"]} <= {"CC0-1.0", "CC-BY-4.0"}
+    assert "bark_deciduous.ktx2" in (textures / "LICENSES.md").read_text()
+
+    by_slug = {m["slug"]: m for m in report["models"]}
+    parts = {p["name"]: p for p in by_slug["oak"]["parts"]}
+    assert parts["trunk"]["texture"] == "bark_deciduous"
+    assert parts["trunk"]["uv"] == "cylindrical"
+    assert parts["canopy"]["texture"] is None
+    assert report["textures"]["encoder"] == "ktx version: fake-1.0"
+
+    # The per-GLB budget excludes the shared textures and still holds.
+    for glb in out.glob("*.glb"):
+        assert len(gzip.compress(glb.read_bytes(), mtime=0)) <= (
+            course_gen.GZIP_CAP_BYTES
+        )
