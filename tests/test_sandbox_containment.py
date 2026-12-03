@@ -37,12 +37,10 @@ from cad_mcp import sandbox
 
 #: macOS accepts RLIMIT_AS/RLIMIT_DATA, reports them set, and then does
 #: not apply them (SPEC N1). Measured on a CI runner: 4GB allocated and
-#: touched under a 2GB cap, ran to completion.
+#: touched under a 2GB cap, ran to completion. There the cap is held by
+#: the parent-side footprint watchdog instead, so the memory tests below
+#: run unmarked on all three platforms (issue #38).
 #:
-#: `xfail(strict=True)` rather than `skipif` on purpose. The test still
-#: runs, so the day Darwin starts enforcing this the unexpected pass is
-#: a *failure* and someone has to come back and correct SPEC N1. A skip
-#: would sit there being quietly true forever.
 #: 12 x 128MB = 1.5GB, and every page is *touched*: numpy.zeros hands
 #: back lazily-mapped pages, and an allocation nothing ever reads costs
 #: no physical memory, so an untouched loop measures the allocator rather
@@ -68,16 +66,6 @@ MEMORY_BOMB = (
 #: allocation. Measured: 1536MB trips in ~3s on Windows and Linux alike.
 MEMORY_CAP_MB = 1536
 
-
-darwin_memory_cap_unenforced = pytest.mark.xfail(
-    sys.platform == "darwin",
-    reason=(
-        "SPEC N1: Darwin does not enforce RLIMIT_AS/RLIMIT_DATA; on macOS "
-        "the hard guarantees are the wall-clock timeout and the "
-        "process-group kill"
-    ),
-    strict=True,
-)
 
 # Builds real geometry, so each test pays a sandbox subprocess.
 # Deselect with -m "not geometry" for fast feedback (CAD-025).
@@ -361,14 +349,13 @@ def test_timeout_kills_grandchildren(tmp_session: Path) -> None:
 
 # Allocating 1.5GB while eleven other workers each hold a resident
 # CadQuery is how you measure the machine, not the memory cap.
-@darwin_memory_cap_unenforced
 @pytest.mark.slow
 @pytest.mark.serial
 def test_memory_bomb_is_killed(tmp_session: Path) -> None:
     """A runaway allocation must be stopped where the cap is enforced.
 
-    Linux and Windows, that is -- see the xfail above and SPEC N1 for
-    why macOS is not on that list.
+    By the rlimits on Linux, the Job Object on Windows, and the
+    footprint watchdog on macOS -- see SPEC N1.
     """
     start = time.monotonic()
     result = sandbox.run(
@@ -390,7 +377,6 @@ def test_memory_bomb_is_killed(tmp_session: Path) -> None:
     assert elapsed < 100, "Cap was only enforced by the wall-clock timeout"
 
 
-@darwin_memory_cap_unenforced
 @pytest.mark.slow
 @pytest.mark.serial
 def test_the_memory_cap_survives_worker_reuse(
@@ -434,6 +420,64 @@ def test_the_memory_cap_survives_worker_reuse(
     assert result.error_type == "MemoryError", (
         f"expected the memory cap to bite, got {result.to_dict()}"
     )
+
+
+def _proc_rss_bytes(pid: int) -> int | None:
+    """Resident set size from /proc -- Linux's stand-in for macOS's
+    physical footprint, so the watchdog can be driven here for real."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="ascii")
+    except OSError:
+        return None
+    for line in status.splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) * 1024
+    return None
+
+
+def _preexec_without_memory_rlimits(*_args: object) -> object:
+    """The cold-path preexec with the memory rlimits taken away.
+
+    That is macOS as it actually behaves: setrlimit accepted, nothing
+    enforced. Keeps the new session so the kill still reaches the tree.
+    """
+    return os.setsid
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="reads the worker's RSS from /proc"
+)
+@pytest.mark.slow
+@pytest.mark.serial
+def test_the_footprint_watchdog_contains_a_bomb_no_rlimit_stops(
+    tmp_session: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The macOS cap, exercised where it can be observed on every push.
+
+    With the memory rlimits removed -- Darwin's behaviour -- the watchdog
+    is the only thing between the bomb and ok=true. Verified the other
+    way round too: with the watchdog given a reader that sees nothing,
+    this payload ran to completion and reported ok=true.
+    """
+    monkeypatch.setenv("CAD_MCP_WARM_WORKER", "0")
+    monkeypatch.setattr(sandbox, "_preexec", _preexec_without_memory_rlimits)
+    monkeypatch.setattr(sandbox, "_footprint_reader", lambda: _proc_rss_bytes)
+
+    start = time.monotonic()
+    result = sandbox.run(
+        MEMORY_BOMB,
+        tmp_session,
+        timeout=120,
+        memory_bytes=MEMORY_CAP_MB * 1024 * 1024,
+    )
+    elapsed = time.monotonic() - start
+
+    assert not result.ok, (
+        f"1.5GB was allocated and touched under a {MEMORY_CAP_MB}MB cap "
+        f"with only the watchdog enforcing it. {result.to_dict()}"
+    )
+    assert result.error_type == "MemoryError", result.to_dict()
+    assert elapsed < 100, "Cap was only enforced by the wall-clock timeout"
 
 
 def _python_process_count() -> int:
