@@ -86,6 +86,11 @@ async def create_preview(
         "ai_model": ai_model,
         "topology": topology,
         "target_polycount": target_polycount,
+        # Meshy honours target_polycount only when remeshing; without
+        # this flag it is silently ignored on every model except
+        # meshy-6-lite, and the detail presets would mean nothing
+        # (issue #53; docs.meshy.ai/api/text-to-3d).
+        "should_remesh": True,
         "target_formats": ["glb"],
     }
     if negative_prompt:

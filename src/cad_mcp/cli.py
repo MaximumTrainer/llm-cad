@@ -34,7 +34,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from cad_mcp import course_gen, mountain_kit, scenery_textures
+from cad_mcp import course_gen, detail, mountain_kit, scenery_textures
 from cad_mcp.llm_client import (
     ANTHROPIC_DEFAULT_MODEL,
     API_KEY_ENV,
@@ -58,6 +58,57 @@ def _positive_int(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return value
+
+
+def _add_detail_flags(cmd: argparse.ArgumentParser) -> None:
+    """``--detail`` / ``--tess-linear`` / ``--tess-angular`` (issue #53)."""
+    cmd.add_argument(
+        "--detail",
+        choices=detail.PRESETS,
+        default=None,
+        help=(
+            "mesh detail preset (default: $CAD_MCP_DETAIL, else "
+            f"{detail.DEFAULT_PRESET}); 'medium' reproduces the output from "
+            "before presets existed. The size budgets still win: a GLB over "
+            "budget falls back to coarser steps."
+        ),
+    )
+    cmd.add_argument(
+        "--tess-linear",
+        type=float,
+        default=None,
+        metavar="FRACTION",
+        help=(
+            "linear deflection as a fraction of the model's bounding-box "
+            f"diagonal ({detail.MIN_SCENERY_FRACTION}-"
+            f"{detail.MAX_SCENERY_FRACTION}, floored at 1 mm); overrides "
+            "the preset"
+        ),
+    )
+    cmd.add_argument(
+        "--tess-angular",
+        type=float,
+        default=None,
+        metavar="RAD",
+        help=(
+            f"angular deflection in radians ({detail.MIN_ANGULAR_RAD}-"
+            f"{detail.MAX_ANGULAR_RAD}); overrides the preset"
+        ),
+    )
+
+
+def _scenery_tessellation(
+    args: argparse.Namespace, tail: tuple[float, ...]
+) -> detail.SceneryTessellation | None:
+    """The run's tessellation ladder; ``None`` (after printing why) when
+    a value is out of range."""
+    try:
+        return detail.resolve_scenery(
+            args.detail, args.tess_linear, args.tess_angular, tail=tail
+        )
+    except detail.DetailError as exc:
+        print(f"llm-cad: {exc} {exc.hint} Nothing was written.", file=sys.stderr)
+        return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -123,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
             "directory (default: walls, roofs and trunks are textured)"
         ),
     )
+    _add_detail_flags(gen)
 
     kit = sub.add_parser(
         "generate-mountain-kit",
@@ -174,6 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write placeholder GLBs with no model call and no API key",
     )
+    _add_detail_flags(kit)
 
     tex = sub.add_parser(
         "generate-textures",
@@ -240,6 +293,9 @@ def _resolve_client(
 
 
 def generate_course(args: argparse.Namespace, client: ModelClient | None = None) -> int:
+    tess = _scenery_tessellation(args, course_gen.TESS_TAIL)
+    if tess is None:
+        return EXIT_USAGE
     client = _resolve_client(args, client)
     if client is None:
         return EXIT_USAGE
@@ -257,6 +313,7 @@ def generate_course(args: argparse.Namespace, client: ModelClient | None = None)
         model=args.model,
         seed=args.seed,
         max_models=args.max_models,
+        tessellation=tess,
         textures=args.textures,
     )
 
@@ -286,6 +343,9 @@ def generate_mountain_kit(
     except (OSError, ValueError) as exc:
         print(f"llm-cad: {exc}. Nothing was written.", file=sys.stderr)
         return EXIT_USAGE
+    tess = _scenery_tessellation(args, mountain_kit.TESS_TAIL)
+    if tess is None:
+        return EXIT_USAGE
 
     if args.stub:
         result = mountain_kit.generate_stub(
@@ -302,6 +362,7 @@ def generate_mountain_kit(
             model=args.model,
             seed=args.seed,
             only=args.only,
+            tessellation=tess,
         )
 
     for outcome in result.outcomes:

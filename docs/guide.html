@@ -187,6 +187,8 @@ result = (
   <li><strong>views</strong> (list) &mdash; Which views to render. Default: <code>["front", "right", "top", "iso"]</code></li>
   <li><strong>width</strong>, <strong>height</strong> (int) &mdash; Image dimensions. Default: 800x600</li>
   <li><strong>parts</strong> (list, optional) &mdash; Filter to specific parts in an assembly</li>
+  <li><strong>detail</strong> &mdash; Mesh detail preset: <code>"low"</code>, <code>"medium"</code> (the old fixed 0.1&nbsp;mm / 0.1&nbsp;rad), <code>"high"</code> (default, 0.05&nbsp;mm / 0.05&nbsp;rad) or <code>"ultra"</code>. Server default from <code>CAD_MCP_DETAIL</code>.</li>
+  <li><strong>tolerance</strong>, <strong>angular_tolerance</strong> (float) &mdash; Explicit linear (mm, min 0.01) and angular (radians, 0.02&ndash;1.6) deflection; each overrides the preset.</li>
 </ul>
 
 <h3><code>validate_mesh</code></h3>
@@ -195,6 +197,8 @@ result = (
   <li><strong>min_wall_mm</strong> (float) &mdash; Minimum wall thickness. Default: 1.2</li>
   <li><strong>max_overhang_deg</strong> (float) &mdash; Maximum overhang angle. Default: 45</li>
   <li><strong>part</strong> (string, optional) &mdash; Validate a specific part</li>
+  <li><strong>detail</strong> &mdash; Mesh detail preset: <code>"low"</code>, <code>"medium"</code> (the old fixed 0.1&nbsp;mm / 0.1&nbsp;rad), <code>"high"</code> (default, 0.05&nbsp;mm / 0.05&nbsp;rad) or <code>"ultra"</code>. Server default from <code>CAD_MCP_DETAIL</code>.</li>
+  <li><strong>tolerance</strong>, <strong>angular_tolerance</strong> (float) &mdash; Explicit linear (mm, min 0.01) and angular (radians, 0.02&ndash;1.6) deflection; each overrides the preset.</li>
 </ul>
 <p>Returns: watertight status, manifold check, wall thickness violations, overhang report, volume, estimated PLA mass, and assembly interference warnings.</p>
 
@@ -217,9 +221,11 @@ result = (
 <ul>
   <li><strong>format</strong> &mdash; <code>"step"</code>, <code>"stl"</code>, <code>"3mf"</code>, or <code>"glb"</code></li>
   <li><strong>filename</strong> (optional) &mdash; Base filename (extension added automatically)</li>
-  <li><strong>tolerance</strong> (float) &mdash; Tessellation tolerance for mesh formats. Default: 0.1 mm</li>
   <li><strong>parts</strong> &mdash; <code>"all"</code> (default), <code>"active"</code>, or a list of part names</li>
+  <li><strong>detail</strong> &mdash; Mesh detail preset: <code>"low"</code>, <code>"medium"</code> (the old fixed 0.1&nbsp;mm / 0.1&nbsp;rad), <code>"high"</code> (default, 0.05&nbsp;mm / 0.05&nbsp;rad) or <code>"ultra"</code>. Server default from <code>CAD_MCP_DETAIL</code>.</li>
+  <li><strong>tolerance</strong>, <strong>angular_tolerance</strong> (float) &mdash; Explicit linear (mm, min 0.01) and angular (radians, 0.02&ndash;1.6) deflection; each overrides the preset.</li>
 </ul>
+<p>Mesh exports report the preset and tolerances actually used. A tolerance that would explode the mesh is refused with a structured <code>DetailError</code>.</p>
 <p>For multi-part exports: produces one file per part plus a combined assembly file. STEP assembly export uses XCAF with named shapes.</p>
 
 <h3><code>gen_ai_mesh</code></h3>
@@ -228,6 +234,8 @@ result = (
   <li><strong>prompt</strong> (string) &mdash; Text description of the shape to generate</li>
   <li><strong>art_style</strong> &mdash; <code>"realistic"</code> or <code>"sculpture"</code></li>
   <li><strong>refine</strong> (bool) &mdash; Run a refinement pass for higher quality (slower)</li>
+  <li><strong>detail</strong> &mdash; Mesh detail preset; sets the default polycount (low 2000, medium 4000, high 10000, ultra 20000)</li>
+  <li><strong>target_polycount</strong> (int) &mdash; Explicit polycount, 100&ndash;20000. The ceiling is the sewing limit (<code>CAD_MCP_MAX_SEW_TRIS</code>): a denser mesh is simplified back to it before it becomes a B-rep.</li>
 </ul>
 
 <h3><code>create_part</code> / <code>set_active_part</code> / <code>position_part</code> / <code>list_parts</code> / <code>delete_part</code></h3>
@@ -325,6 +333,9 @@ result = (
     <tr><td><code>CAD_MCP_STATELESS</code></td><td><code>0</code></td><td><code>1</code> for stateless HTTP mode. <strong>Not</strong> a way to avoid session affinity &mdash; it breaks the core loop, because <code>render_views</code> reads state <code>execute_cad</code> wrote.</td></tr>
     <tr><td><code>CAD_MCP_SESSION_IDLE_TIMEOUT_S</code></td><td><code>300</code></td><td>Seconds an unused session is kept before eviction</td></tr>
     <tr><td><code>CAD_MCP_OUTPUT_DIR</code></td><td><code>./cad-mcp-output</code></td><td>Where exports are written &mdash; outside the session temp dir, which <code>reset_session</code> deletes</td></tr>
+    <tr><td><code>CAD_MCP_DETAIL</code></td><td><code>high</code></td><td>Server-wide mesh detail preset (<code>low</code>, <code>medium</code>, <code>high</code>, <code>ultra</code>) for render, validate, export, the AI-mesh polycount and the <code>llm-cad</code> commands. <code>medium</code> reproduces the output from before presets existed.</td></tr>
+    <tr><td><code>CAD_MCP_TESS_LINEAR</code></td><td>(preset)</td><td>Linear deflection in mm for the tools (min 0.01); ignored when a call names its own <code>detail</code></td></tr>
+    <tr><td><code>CAD_MCP_TESS_ANGULAR</code></td><td>(preset)</td><td>Angular deflection in radians for the tools (0.02&ndash;1.6); ignored when a call names its own <code>detail</code></td></tr>
   </tbody>
 </table>
 

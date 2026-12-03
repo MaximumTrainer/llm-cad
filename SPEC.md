@@ -28,10 +28,10 @@ LLMs are bad at emitting mesh data directly but excellent at writing code. This 
 |---|---|---|---|
 | `ping` | — | `"pong"` | Connectivity check; lets a host verify the server is reachable before doing work. |
 | `execute_cad` | `code: str` (Python/CadQuery), `mode: "replace"\|"append"` | success + object summary (solids count, bbox) or structured error | Code must assign final shape to variable `result`. Append mode re-runs history + new code. |
-| `render_views` | `views: list` (default front/right/top/iso), `width`, `height` | MCP ImageContent — one grid PNG | ≤2s target. Orthographic + one perspective iso. Include axes + mm scale ticks. |
-| `validate_mesh` | `min_wall_mm: float = 1.2`, `max_overhang_deg: float = 45` | report: watertight, manifold, wall-thickness violations, overhang regions, est. volume/mass (PLA) | Runs on tessellated mesh via trimesh/manifold3d. |
+| `render_views` | `views: list` (default front/right/top/iso), `width`, `height`, mesh detail (§6.1) | MCP ImageContent — one grid PNG | ≤2s target. Orthographic + one perspective iso. Include axes + mm scale ticks. The caption names the detail used. |
+| `validate_mesh` | `min_wall_mm: float = 1.2`, `max_overhang_deg: float = 45`, mesh detail (§6.1) | report: watertight, manifold, wall-thickness violations, overhang regions, est. volume/mass (PLA), tessellation used | Runs on tessellated mesh via trimesh/manifold3d. |
 | `measure` | `what: "bbox"\|"volume"\|"faces"\|"distance"`, optional selectors | numeric results in mm/mm³ | Lets the LLM verify stated dimensions actually happened. |
-| `export_model` | `format: "stl"\|"step"\|"3mf"\|"glb"`, `filename` | file path + size; file written to the durable output dir (`CAD_MCP_OUTPUT_DIR`, default `./cad-mcp-output/<session>/`), **not** the session temp dir, so exports survive `reset_session`. `filename` must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` | STEP from B-rep, others from tessellation with configurable tolerance. |
+| `export_model` | `format: "stl"\|"step"\|"3mf"\|"glb"`, `filename` | file path + size; file written to the durable output dir (`CAD_MCP_OUTPUT_DIR`, default `./cad-mcp-output/<session>/`), **not** the session temp dir, so exports survive `reset_session`. `filename` must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` | STEP from B-rep, others from tessellation at the requested mesh detail (§6.1), which the response reports. |
 | `list_session` | — | code history, current bbox, exports so far | Recovery after context loss. |
 | `reset_session` | — | confirmation | Clears state. |
 
@@ -47,7 +47,7 @@ LLMs are bad at emitting mesh data directly but excellent at writing code. This 
 ## 6. Non-functional requirements
 - N1 Sandbox: model code runs in a subprocess under two layers of containment.
   - **OS-enforced (hard guarantees).** Wall-clock timeout (30s default, `CAD_MCP_SANDBOX_TIMEOUT_S`); file-size cap (`RLIMIT_FSIZE`); a process-group/job kill on timeout so nothing is orphaned; and an address-space/memory cap (2GB default, `CAD_MCP_SANDBOX_MEM_MB`).
-    - *Memory, by platform.* Enforced on **Linux** via `RLIMIT_AS`/`RLIMIT_DATA` and on **Windows** via a Job Object with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`. **Not enforced on macOS**: Darwin accepts both `setrlimit` calls, reports them set, and then does not apply them — measured on a CI runner, model code allocated and touched 4GB under a 2GB cap and ran to completion. macOS is a development platform here and Linux is the deployment target (§10.4), so this is recorded rather than papered over; there the hard guarantees are the timeout and the process-group kill alone.
+    - *Memory, by platform.* Enforced on **Linux** via `RLIMIT_AS`/`RLIMIT_DATA` and on **Windows** via a Job Object with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`. On **macOS it is best-effort, not OS-enforced**: Darwin accepts both `setrlimit` calls, reports them set, and then does not apply them — measured on a CI runner, model code allocated and touched 4GB under a 2GB cap and ran to completion. There the server process samples the worker's physical footprint (`proc_pid_rusage` → `ri_phys_footprint`, which unlike resident size counts compressed pages) every 20ms and kills the process tree past the cap, reporting `MemoryError` (issue #38). It runs outside the worker's interpreter, so model code cannot switch it off; but an allocation made between two samples can overshoot before the kill lands, so it is a watchdog rather than a limit. macOS is a development platform here and Linux the deployment target (§10.4); `RLIMIT_RSS` was not used because Darwin does not enforce that either.
     - *The pre-warmed worker counts.* The worker a request runs on is usually one started at server start-up, so a limit applied only on the cold path is a limit that never applies in production. On Unix a reused worker lowers its own `RLIMIT_AS`/`RLIMIT_DATA` to the caller's figure when it picks up the job. On Windows the Job Object is fixed when the worker is created, because Windows accepts a job assignment onto an already-running process and then does not enforce it; a request wanting a cap *tighter* than `CAD_MCP_SANDBOX_MEM_MB` therefore gets a cold worker rather than a silently weaker limit.
     - *The process-count brake.* `RLIMIT_NPROC` / `ActiveProcessLimit` (`CAD_MCP_SANDBOX_MAX_PROCS`) is deliberately generous and is **not** a precise per-execution cap: on Linux `RLIMIT_NPROC` is per real UID and counts threads, and NumPy/OpenBLAS and OCCT each start a pool sized from the CPU count. It scales with `os.cpu_count()` and defaults to at least 256; a flat 64 killed the worker during `import numpy` before any user code ran. Treat it as a runaway-spawn brake.
   - **In-process (defence in depth).** Filesystem writes confined to the session temp dir and reads to that dir plus the Python installation; all socket implementations neutralised including the `_socket` C accelerator; process creation blocked (`fork`, `spawn*`, `exec*`, `system`, `popen`); and an import policy enforced both by a `builtins.__import__` hook and a `sys.meta_path` finder, so `importlib.import_module` cannot route around it.
@@ -58,10 +58,55 @@ LLMs are bad at emitting mesh data directly but excellent at writing code. This 
   - STEP records a wall-clock timestamp in its `FILE_NAME` header entity. It is fixed to `1970-01-01T00:00:00`; on a 50×30×10 box that timestamp was the only difference between two runs.
   - 3MF mandates a `p:UUID` on objects, items and the build element, and trimesh generates each with `uuid.uuid4`. They are rewritten as UUID5s derived from first-encounter order, which keeps them unique within the document and preserves cross-references. The container is repacked with fixed member timestamps and a fixed `create_system`, without which the same document packs differently on Windows and Linux.
   - STL and GLB are byte-stable as written; all mesh exporters apply the same normal handling (`fix_normals`).
-  - Verified by `scripts/determinism_check.py`, which exports twice in **separate processes** — two calls in one interpreter cannot see a difference that is seeded once at import. This is a blocking CI gate on Linux, macOS and Windows.
+  - **Every mesh-detail preset is a fixed tolerance** (§6.1), so each is byte-stable on its own. `medium` is the tolerance N4 originally fixed (0.1 mm / 0.1 rad) and reproduces the output from before presets existed byte for byte; the default is `high`.
+  - Verified by `scripts/determinism_check.py`, which exports twice in **separate processes**, once per preset — two calls in one interpreter cannot see a difference that is seeded once at import. This is a blocking CI gate on Linux, macOS and Windows.
   - **Cross-platform byte equality is not yet guaranteed.** The container and header nondeterminism above is fully pinned, so the remaining variable is tessellation arithmetic: OCCT discretises curves through libm, and `macos-latest` is arm64 while the other runners are x86-64. A CI job compares hashes between platforms and reports differences, but is informational until the matrix has been observed agreeing. Topology and dimensions are platform-independent regardless; it is the last-ulp vertex coordinates that are in question.
 - N5 Portability: Linux + macOS; headless EGL rendering, matplotlib fallback where EGL unavailable.
 - N6 Observability: structured logs per tool call (duration, success, session id) to stderr; never stdout (stdio transport owns stdout).
+
+### 6.1 Mesh detail (issue #53)
+
+Every mesh (render, validate, STL/3MF/GLB export, scenery GLBs) is a
+tessellation at a linear and an angular deflection. They are set in one
+place, `src/cad_mcp/detail.py`, as named presets plus explicit overrides.
+
+| Preset | MCP path: linear mm / angular rad | Scenery: linear (fraction of bbox diagonal) / angular rad | `gen_ai_mesh` `target_polycount` |
+|---|---|---|---|
+| `low` | 0.2 / 0.2 | 0.004 / 0.8 | 2000 |
+| `medium` | 0.1 / 0.1 (the old fixed values) | 0.002 / 0.5 (the old fixed values) | 4000 (the old default) |
+| `high` (default) | 0.05 / 0.05 | 0.001 / 0.2 (a cylinder gets ~32 segments, not ~13) | 10000 |
+| `ultra` | 0.02 / 0.03 | 0.0005 / 0.1 | 20000 |
+
+- D1: **Surface.** `render_views`, `validate_mesh` and `export_model` take
+  `detail`, `tolerance` (linear, mm) and `angular_tolerance` (rad).
+  `generate-course` and `generate-mountain-kit` take `--detail`,
+  `--tess-linear` (a fraction of the bounding-box diagonal, floored at
+  1 mm) and `--tess-angular`. `gen_ai_mesh` takes `detail`, which sets the
+  default `target_polycount`.
+- D2: **Precedence**, highest first: an explicit tolerance; the caller's
+  `detail`; `CAD_MCP_TESS_LINEAR` / `CAD_MCP_TESS_ANGULAR` (MCP path only,
+  and only when the caller named no preset, so `detail="medium"` always
+  means the old output); `CAD_MCP_DETAIL`; `high`.
+- D3: **Guard rails.** A linear deflection under 0.01 mm, an angular one
+  outside 0.02–1.6 rad (the upper bound catches degrees passed as
+  radians), a scenery fraction outside 0.0002–0.1 or an unknown preset is
+  refused with a structured `DetailError` and a hint before any
+  tessellation starts (N3). The CLI exits `2` and writes nothing.
+  Tessellation itself runs in the geometry worker and is bounded by
+  `CAD_MCP_GEOMETRY_TIMEOUT_S`.
+- D4: **Budgets still win.** Scenery tessellates down a ladder: the
+  requested density, then each coarser preset as far as `medium`, then the
+  command's old coarser steps. Every step is at least as coarse as the
+  last in both deflections, and the GLB writer keeps the first step that
+  fits H5/K5, so a finer preset never breaks a budget the old code met; it
+  only falls back further. `report.json` records the preset, the
+  tolerances and ladder step actually used per GLB, and the triangle count
+  per part.
+- D5: **AI meshes.** Meshy accepts up to 300 000 faces when remeshing, but
+  a downloaded mesh is simplified to `CAD_MCP_MAX_SEW_TRIS` (20 000)
+  before it is sewn into a B-rep, so that is `target_polycount`'s ceiling.
+  `should_remesh` is always sent: without it Meshy ignores
+  `target_polycount` on every model but `meshy-6-lite`.
 
 ## 7. Architecture
 ```
@@ -112,7 +157,7 @@ Session state: the B-rep object cannot cross the subprocess boundary cheaply, so
 ## 9. Acceptance criteria (v1 done =)
 1. From a cold start in Claude Code with only this server connected, the prompt "design a wall-mount bracket for a 30mm pipe, two M4 screw holes, 3mm walls" produces a validated, watertight STL within ≤4 LLM iterations, no human code edits.
 2. `measure` confirms requested dimensions within 0.1mm.
-3. Containment suite — every vector asserted by **observable effect**, not by error wording: file write outside the session dir (no file appears), file read outside it, `socket`/`_socket` connection attempt (a real local listener accepts nothing), `subprocess` and `importlib` import bypass, `os.system`, `os.fork`, infinite loop (killed by timeout, no surviving process), and memory exhaustion (killed by the memory cap, reported as `MemoryError`). Each payload assigns a valid `result`, so a successful escape would be reported as `ok=true` and fail the test. Scope is bounded by the N1 threat model above.
+3. Containment suite — every vector asserted by **observable effect**, not by error wording: file write outside the session dir (no file appears), file read outside it, `socket`/`_socket` connection attempt (a real local listener accepts nothing), `subprocess` and `importlib` import bypass, `os.system`, `os.fork`, infinite loop (killed by timeout, no surviving process), and memory exhaustion (killed by the memory cap — on macOS by the footprint watchdog, which is also exercised on Linux with the rlimits stripped — reported as `MemoryError`). Each payload assigns a valid `result`, so a successful escape would be reported as `ok=true` and fail the test. Scope is bounded by the N1 threat model above.
 4. Fresh-machine setup (README steps) to first render in under 10 minutes.
 
 ## 10. v2 features
@@ -166,7 +211,7 @@ Requirements:
 | Field | Value |
 |---|---|
 | Tool name | `gen_ai_mesh` |
-| Input | `prompt: str`, `negative_prompt: str = ""`, `art_style: "realistic" \| "sculpture" = "realistic"`, `topology: "triangle" \| "quad" = "triangle"`, `target_polycount: int = 4000`, `refine: bool = False`, `ai_model: str = "latest"` |
+| Input | `prompt: str`, `negative_prompt: str = ""`, `art_style: "realistic" \| "sculpture" = "realistic"`, `topology: "triangle" \| "quad" = "triangle"`, `target_polycount: int = preset default (§6.1, 100–20000)`, `refine: bool = False`, `ai_model: str = "latest"`, `detail: str = CAD_MCP_DETAIL or "high"` |
 | Output | JSON: `{ok, task_id, status, model_urls, thumbnail_url, polycount, format}` or structured error |
 | Side effect | Downloads GLB to session tmpdir, imports as trimesh, converts to BREP if `refine=False`, stores as session shape so `render_views`/`export_model`/`validate_mesh` work on it |
 
@@ -186,7 +231,7 @@ Requirements:
 - M5: Downloaded GLB goes to `{session.tmpdir}/meshy/{task_id}.glb`. Never outside the session dir.
 - M6: Mesh-to-BREP conversion: triangulate via trimesh, build an OCP `TopoDS_Compound` from triangles using `BRepBuilderAPI_MakePolygon` + `BRepBuilderAPI_MakeFace` + `BRep_Builder.Add()`. This produces a tessellated B-rep (no NURBS surfaces) -- acceptable for organic shapes.
 - M7: The resulting shape is stored as the session's current shape (same as `execute_cad`). Code history records a synthetic entry: `# gen_ai_mesh: "{prompt}" (task_id: {id})`.
-- M8: `target_formats` sent to Meshy always includes `"glb"` (required for import). Additional formats are not requested to minimize generation time.
+- M8: `target_formats` sent to Meshy always includes `"glb"` (required for import). Additional formats are not requested to minimize generation time. `should_remesh: true` is always sent so `target_polycount` applies (§6.1 D5).
 - M9: When `MESHY_API_KEY` is unset, the tool returns `{ok: false, error: "missing_api_key", hint: "Set MESHY_API_KEY env var (get one at https://meshy.ai)"}`.
 - M10: Add `httpx>=0.28` to project dependencies.
 
@@ -347,7 +392,8 @@ into scenery GLBs and the placements that put them on the route. It adds
 no MCP tool and changes no tool's behaviour.
 
 ```
-llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed <int>] [--max-models 3] [--no-textures]
+llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed <int>] [--max-models 3]
+                        [--detail low|medium|high|ultra] [--tess-linear <fraction>] [--tess-angular <rad>] [--no-textures]
 llm-cad generate-textures --out <dir> [--png-only]
 ```
 
@@ -376,9 +422,10 @@ llm-cad generate-textures --out <dir> [--png-only]
   also `textures/`, the shared texture set. Writes go through
   `cad_mcp.paths.safe_output_path`.
 - H5: **Size.** Tessellation scales with the model's bounding-box diagonal
-  (scenery is metres across). A GLB over 500 KB gzipped is retried once
-  at a coarser tolerance, then reported as a failure and not written. The
-  cap measures the GLB with its UVs; the shared textures are not in it.
+  (scenery is metres across), at the requested detail (§6.1). A GLB over
+  500 KB gzipped is retried down the coarsening ladder (D4), ending at the
+  old coarser step, then reported as a failure and not written. The cap
+  measures the GLB with its UVs; the shared textures are not in it.
 - H6: **Exit codes.** `0`: at least one GLB written. `1`: nothing usable
   (`report.json` says why). `2`: could not start (missing key, unreadable
   course, bad arguments), and nothing is written.
@@ -442,6 +489,7 @@ It adds no MCP tool.
 
 ```
 llm-cad generate-mountain-kit --out <dir> [--model <id>] [--seed <int>] [--only <id,id,...>] [--stub]
+                              [--detail low|medium|high|ultra] [--tess-linear <fraction>] [--tess-angular <rad>]
 ```
 
 - K1: **Bundle.** `src/cad_mcp/prompt_bundles/mountains/`: `kit.toml`
@@ -467,7 +515,8 @@ llm-cad generate-mountain-kit --out <dir> [--model <id>] [--seed <int>] [--only 
   randomness is `random.Random(SEED)`.
 - K5: **Budgets.** LOD0 at most 450 KB on disk and 500 KB gzipped; LOD1 at
   most 150 KB on disk. Tessellation scales with the model's size as H5,
-  with up to three steps; a LOD still over budget fails its model.
+  down the same ladder (D4) ending at the old three steps; a LOD still
+  over budget fails its model.
 - K6: **Output.** For each model whose two LODs both pass, `<id>.glb` (LOD0)
   and `<id>.lod1.glb` (LOD1), coloured as H8 but from the recipe's palette
   (the model's hex, else a palette keyword in the part name, else the

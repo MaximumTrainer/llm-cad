@@ -1,6 +1,7 @@
 """Multi-view renderer for CadQuery shapes.
 
-Loads a BREP file, tessellates it with fixed tolerances, and renders a
+Loads a BREP file, tessellates it at the requested detail (see
+:mod:`cad_mcp.detail`), and renders a
 grid of orthographic/perspective views as a single PNG.  Tries pyrender
 with EGL offscreen first; falls back to matplotlib 3D automatically.
 
@@ -21,10 +22,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 logger = logging.getLogger(__name__)
-
-# Fixed tolerances for deterministic tessellation (SPEC N4)
-TESS_LINEAR = 0.1  # mm
-TESS_ANGULAR = 0.1  # radians
 
 # View definitions: (elevation_deg, azimuth_deg)
 VIEW_ANGLES: dict[str, tuple[float, float]] = {
@@ -231,10 +228,14 @@ def color_rgb(name: str) -> tuple[float, float, float]:
 
 def load_and_tessellate(
     brep_path: Path,
-    tolerance: float = TESS_LINEAR,
-    angular_tolerance: float = TESS_ANGULAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
     """Load a BREP file and tessellate it.
+
+    A tolerance left as ``None`` comes from the server-wide default
+    detail (:func:`cad_mcp.detail.resolve`); the result is deterministic
+    for any fixed pair of tolerances (SPEC N4).
 
     Returns ``(vertices, faces)`` where *vertices* is *(N, 3)* float64
     and *faces* is *(M, 3)* int32 triangle indices.
@@ -246,8 +247,14 @@ def load_and_tessellate(
     tolerance, so render, validate and export of one shape pay for one
     tessellation between them rather than three.
     """
-    from cad_mcp import geometry
+    from cad_mcp import detail, geometry
 
+    if tolerance is None or angular_tolerance is None:
+        default = detail.resolve()
+        tolerance = default.linear if tolerance is None else tolerance
+        angular_tolerance = (
+            default.angular if angular_tolerance is None else angular_tolerance
+        )
     return geometry.tessellate(brep_path, tolerance, angular_tolerance)
 
 

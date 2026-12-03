@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cad_mcp import course_gen, scenery_palette
+from cad_mcp import course_gen, detail, scenery_palette
 from cad_mcp.llm_client import Message, ModelClient, ModelError
 from cad_mcp.paths import safe_output_path
 
@@ -58,9 +58,11 @@ LOD1_RAW_CAP_BYTES = 150 * 1024
 
 LODS = ("lod0", "lod1")
 
-# Mountains are kilometres across; a third, coarser step gives the LOD1
-# plane room to fit its smaller budget.
-_TESS_STEPS = (0.002, 0.008, 0.02)
+# Mountains are kilometres across; after the requested preset (see
+# cad_mcp.detail) the ladder falls back through these fractions, and the
+# third, coarsest step gives the LOD1 plane room to fit its smaller
+# budget. ``--detail medium`` reproduces the old (0.002, 0.008, 0.02).
+TESS_TAIL: tuple[float, ...] = (0.008, 0.02)
 
 
 class BundleError(ValueError):
@@ -103,7 +105,8 @@ class ModelOutcome:
     filenames: dict[str, str] = field(default_factory=dict)  # lod -> filename
     glb_bytes: dict[str, int] = field(default_factory=dict)
     glb_gzip_bytes: dict[str, int] = field(default_factory=dict)
-    parts: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    parts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    tessellation: dict[str, dict[str, float]] = field(default_factory=dict)
     repaired: bool = False
     error: str | None = None
 
@@ -119,6 +122,7 @@ class KitResult:
     stub: bool
     llm_cad_sha: str
     outcomes: list[ModelOutcome] = field(default_factory=list)
+    tessellation: dict[str, float | str] = field(default_factory=dict)
 
     @property
     def written(self) -> list[ModelOutcome]:
@@ -394,6 +398,7 @@ def _generate_one(
     *,
     client: ModelClient,
     model: str,
+    ladder: tuple[tuple[float, float], ...],
 ) -> None:
     seed = outcome.seed
     history: list[Message] = [
@@ -430,11 +435,11 @@ def _generate_one(
         try:
             # Mountains have no walls, roofs or trunks: always flat.
             caps = _caps(lod)
-            raw, gz, _ = course_gen._glb_for(
+            written = course_gen._glb_for(
                 built,
                 bboxes,
                 glb,
-                steps=_TESS_STEPS,
+                ladder=ladder,
                 gzip_cap=caps["gzip_cap"],
                 raw_cap=caps["raw_cap"],
             )
@@ -444,7 +449,11 @@ def _generate_one(
         except Exception as exc:  # a kernel failure in tessellation
             outcome.error = f"ExportFailed ({lod}): {type(exc).__name__}: {exc}"
             return
-        outcome.glb_bytes[lod], outcome.glb_gzip_bytes[lod] = raw, gz
+        outcome.glb_bytes[lod] = written.raw_bytes
+        outcome.glb_gzip_bytes[lod] = written.gzip_bytes
+        outcome.tessellation[lod] = written.tessellation()
+        for entry, count in zip(outcome.parts[lod], written.triangles, strict=True):
+            entry["triangles"] = count
         mine[lod] = glb
     # Both LODs passed: only now is the pair staged.
     for lod, glb in mine.items():
@@ -460,11 +469,17 @@ def generate(
     model: str,
     seed: int,
     only: list[str] | None = None,
+    tessellation: detail.SceneryTessellation | None = None,
 ) -> KitResult:
     """Build every selected model and write the outputs into *out_dir*."""
     recipes = select(bundle, only)
+    tess = tessellation or detail.resolve_scenery(tail=TESS_TAIL)
     result = KitResult(
-        model=model, seed=seed, stub=False, llm_cad_sha=course_gen.llm_cad_sha()
+        model=model,
+        seed=seed,
+        stub=False,
+        llm_cad_sha=course_gen.llm_cad_sha(),
+        tessellation=tess.as_report(),
     )
     staged: dict[str, Path] = {}
     with tempfile.TemporaryDirectory(prefix="llm-cad-mountains-") as tmp:
@@ -478,7 +493,14 @@ def generate(
             )
             result.outcomes.append(outcome)
             _generate_one(
-                bundle, recipe, outcome, work, staged, client=client, model=model
+                bundle,
+                recipe,
+                outcome,
+                work,
+                staged,
+                client=client,
+                model=model,
+                ladder=tess.ladder,
             )
         _write_outputs(out_dir, bundle, result, staged)
     return result
@@ -592,6 +614,7 @@ def _write_outputs(
             "lod0GzipBytes": LOD0_GZIP_CAP_BYTES,
             "lod1RawBytes": LOD1_RAW_CAP_BYTES,
         },
+        "tessellation": result.tessellation or None,
         "models": [
             {
                 "id": o.id,
@@ -602,6 +625,7 @@ def _write_outputs(
                 "glbBytes": {lod: o.glb_bytes.get(lod) for lod in LODS},
                 "glbGzipBytes": {lod: o.glb_gzip_bytes.get(lod) for lod in LODS},
                 "repaired": o.repaired,
+                "tessellation": {lod: o.tessellation.get(lod) for lod in LODS},
                 "parts": o.parts,
                 "error": o.error,
             }

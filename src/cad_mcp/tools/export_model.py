@@ -5,6 +5,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
+from cad_mcp import detail as mesh_detail
 from cad_mcp import export, session
 from cad_mcp._logging import logged_tool
 from cad_mcp.envelope import fail, ok
@@ -21,15 +22,17 @@ def register(mcp: MCPServer) -> None:
     def export_model(
         format: str,
         filename: str | None = None,
-        tolerance: float = 0.1,
+        tolerance: float | None = None,
         parts: str | list[str] | None = None,
+        detail: str | None = None,
+        angular_tolerance: float | None = None,
         ctx: Context | None = None,
     ) -> str:
         """Export the current model to a file.
 
         STEP exports preserve the exact B-rep geometry.  STL, 3MF, and
-        GLB export from a tessellated mesh whose resolution is controlled
-        by ``tolerance``.
+        GLB export from a tessellated mesh whose resolution is set by
+        ``detail``, or exactly by ``tolerance`` / ``angular_tolerance``.
 
         For multi-part assemblies: exports each requested part
         individually plus a combined assembly file.
@@ -38,10 +41,18 @@ def register(mcp: MCPServer) -> None:
             format: Output format — ``step``, ``stl``, ``3mf``, or ``glb``.
             filename: Base filename (extension added automatically).
                       Defaults to ``model.<ext>``.
-            tolerance: Tessellation tolerance in mm for mesh formats.
-                       Smaller = finer mesh. Default 0.1.
+            tolerance: Linear tessellation deflection in mm for mesh
+                       formats (min 0.01). Smaller = finer mesh. Overrides
+                       the preset. Default: from ``detail``.
             parts: ``"all"`` (default), ``"active"``, or a list of
                    part names to export.
+            detail: Mesh detail preset: ``low``, ``medium`` (the old
+                    fixed 0.1 mm / 0.1 rad), ``high`` (default, 0.05 mm /
+                    0.05 rad) or ``ultra``. Server default set by
+                    ``CAD_MCP_DETAIL``.
+            angular_tolerance: Angular deflection in radians for curved
+                    faces (0.02-1.6). Smaller = rounder curves. Overrides
+                    the preset.
 
         Returns:
             JSON with ``path``, ``size_bytes``, and ``format`` for each
@@ -49,6 +60,11 @@ def register(mcp: MCPServer) -> None:
         """
         sess = session.for_context(ctx)
         fmt = format.lower()
+
+        try:
+            tess = mesh_detail.resolve(detail, tolerance, angular_tolerance)
+        except mesh_detail.DetailError as exc:
+            return fail("DetailError", str(exc), hint=exc.hint)
 
         if fmt not in export.EXPORTERS:
             return fail(
@@ -99,11 +115,11 @@ def register(mcp: MCPServer) -> None:
 
         if len(export_names) == 1:
             return _export_single(
-                sess, export_names[0], output_dir, fmt, base, ext, tolerance
+                sess, export_names[0], output_dir, fmt, base, ext, tess
             )
 
         return _export_multi(
-            sess, export_names, output_dir, fmt, base, ext, tolerance
+            sess, export_names, output_dir, fmt, base, ext, tess
         )
 
 
@@ -114,20 +130,24 @@ def _export_single(
     fmt: str,
     base: str,
     ext: str,
-    tolerance: float,
+    tess: mesh_detail.Tessellation,
 ) -> str:
     """Export a single part (backward-compat path)."""
     brep = sess.brep_path(part_name)
     fname = f"{base}{ext}"
 
     try:
-        result = export.export_model(brep, output_dir, fmt, fname, tolerance)
+        result = export.export_model(
+            brep, output_dir, fmt, fname, tess.linear, tess.angular
+        )
     except ValueError as exc:
         return fail("ValueError", str(exc))
     except Exception as exc:
         return fail(type(exc).__name__, f"Export failed: {exc}")
 
     sess.exports.append({"format": fmt, "path": result["path"]})
+    if fmt != "step":
+        result["tessellation"] = tess.as_report()
     return ok(
         f"Exported {fmt.upper()} to {result['path']} "
         f"({result['size_bytes']} bytes)",
@@ -142,7 +162,7 @@ def _export_multi(
     fmt: str,
     base: str,
     ext: str,
-    tolerance: float,
+    tess: mesh_detail.Tessellation,
 ) -> str:
     """Export multiple parts individually + combined assembly."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -153,7 +173,7 @@ def _export_multi(
         fname = f"{base}_{name}{ext}"
         try:
             result = export.export_model(
-                brep, output_dir, fmt, fname, tolerance
+                brep, output_dir, fmt, fname, tess.linear, tess.angular
             )
             result["part"] = name
             exported.append(result)
@@ -190,7 +210,7 @@ def _export_multi(
                 for name in export_names
             ]
             export.export_assembly_mesh(
-                parts_data_mesh, assembly_path, fmt, tolerance
+                parts_data_mesh, assembly_path, fmt, tess.linear, tess.angular
             )
 
         assembly_result = {
@@ -221,4 +241,7 @@ def _export_multi(
         headline += f"; {len(bad)} failed: " + ", ".join(
             f"{f['part']} ({f['error']})" for f in bad
         )
-    return ok(headline, files=exported, total_files=len(exported))
+    extra: dict[str, Any] = {}
+    if fmt != "step":
+        extra["tessellation"] = tess.as_report()
+    return ok(headline, files=exported, total_files=len(exported), **extra)

@@ -10,7 +10,12 @@ from typing import Any
 
 from cad_mcp._determinism import canonicalise_3mf
 from cad_mcp.paths import unique_output_path
-from cad_mcp.render import TESS_ANGULAR, TESS_LINEAR, load_and_tessellate
+from cad_mcp.render import load_and_tessellate
+
+# Mesh exporters take a linear (mm) and angular (rad) deflection; ``None``
+# means the server-wide default detail (cad_mcp.detail). Both are passed
+# through every layer: the angular one used to be dropped between
+# export_model and the writers, so curved faces ignored it (issue #53).
 
 
 def export_step(brep_path: Path, output_path: Path) -> Path:
@@ -57,8 +62,8 @@ def export_assembly_step(
 def export_stl(
     brep_path: Path,
     output_path: Path,
-    tolerance: float = TESS_LINEAR,
-    angular_tolerance: float = TESS_ANGULAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> Path:
     """Export to binary STL via deterministic tessellation."""
     import trimesh
@@ -77,8 +82,8 @@ def export_stl(
 def export_glb(
     brep_path: Path,
     output_path: Path,
-    tolerance: float = TESS_LINEAR,
-    angular_tolerance: float = TESS_ANGULAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> Path:
     """Export to GLB (binary glTF) via tessellation."""
     import trimesh
@@ -93,8 +98,8 @@ def export_glb(
 def export_3mf(
     brep_path: Path,
     output_path: Path,
-    tolerance: float = TESS_LINEAR,
-    angular_tolerance: float = TESS_ANGULAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> Path:
     """Export to 3MF via tessellation."""
     import trimesh
@@ -112,14 +117,15 @@ def export_transformed_stl(
     output_path: Path,
     translate: tuple[float, float, float],
     rotate: tuple[float, float, float],
-    tolerance: float = TESS_LINEAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> Path:
     """Export a single part to STL with transform applied."""
     import trimesh
 
     from cad_mcp.render import apply_transform
 
-    verts, faces = load_and_tessellate(brep_path, tolerance)
+    verts, faces = load_and_tessellate(brep_path, tolerance, angular_tolerance)
     verts = apply_transform(verts, translate, rotate)
     mesh = trimesh.Trimesh(vertices=verts, faces=faces)
     mesh.fix_normals()
@@ -131,7 +137,8 @@ def export_assembly_mesh(
     parts: list[tuple[Path, tuple[float, float, float], tuple[float, float, float]]],
     output_path: Path,
     fmt: str,
-    tolerance: float = TESS_LINEAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> Path:
     """Export combined assembly to a mesh format (STL/3MF/GLB)."""
     import trimesh
@@ -140,7 +147,9 @@ def export_assembly_mesh(
 
     meshes = []
     for brep_path, translate, rotate in parts:
-        verts, faces = load_and_tessellate(brep_path, tolerance)
+        verts, faces = load_and_tessellate(
+            brep_path, tolerance, angular_tolerance
+        )
         verts = apply_transform(verts, translate, rotate)
         mesh = trimesh.Trimesh(vertices=verts, faces=faces)
         meshes.append(mesh)
@@ -173,7 +182,8 @@ def export_model(
     output_dir: Path,
     fmt: str,
     filename: str | None = None,
-    tolerance: float = TESS_LINEAR,
+    tolerance: float | None = None,
+    angular_tolerance: float | None = None,
 ) -> dict[str, Any]:
     """Export the model to the specified format.
 
@@ -197,11 +207,11 @@ def export_model(
     if fmt == "step":
         export_step(brep_path, output_path)
     elif fmt == "stl":
-        export_stl(brep_path, output_path, tolerance)
+        export_stl(brep_path, output_path, tolerance, angular_tolerance)
     elif fmt == "3mf":
-        export_3mf(brep_path, output_path, tolerance)
+        export_3mf(brep_path, output_path, tolerance, angular_tolerance)
     elif fmt == "glb":
-        export_glb(brep_path, output_path, tolerance)
+        export_glb(brep_path, output_path, tolerance, angular_tolerance)
 
     size = output_path.stat().st_size
     return {

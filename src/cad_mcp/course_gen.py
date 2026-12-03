@@ -15,10 +15,11 @@ no MCP host in the loop:
    model one repair round with the structured error;
 4. colour every part (the model's hex, else a palette default from the
    part's name or the model's role -- see :mod:`cad_mcp.scenery_palette`)
-   and tessellate to GLB at a tolerance scaled to the model's size (scenery
-   is metres across, and the 0.1 mm export tolerance would produce
-   millions of triangles), coarsening once if the gzipped size is over
-   the 500 KB cap;
+   and tessellate to GLB at the requested detail (``--detail``, see
+   :mod:`cad_mcp.detail`), with the linear deflection scaled to the
+   model's size (scenery is metres across, and the 0.1 mm export
+   tolerance would produce millions of triangles), stepping down a
+   coarsening ladder while the gzipped size is over the 500 KB cap;
 5. write ``<slug>.glb``, ``placements.json`` and ``report.json``.
 
 Determinism: given the same model replies, every output byte is a
@@ -43,7 +44,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from cad_mcp import sandbox, scenery_palette, scenery_textures, scenery_uv
+from cad_mcp import detail, sandbox, scenery_palette, scenery_textures, scenery_uv
 from cad_mcp.llm_client import Message, ModelClient, ModelError
 from cad_mcp.paths import safe_output_path
 
@@ -54,11 +55,13 @@ BANK_SIDES = ("left", "right", "centre")
 
 # Tessellation for scenery. Linear deflection is a fraction of the
 # model's bounding-box diagonal, floored so a tiny model is not
-# over-refined; the second step is the coarser retry used when the first
-# GLB is over the size cap.
-_TESS_STEPS = (0.002, 0.008)
+# over-refined. The requested preset (cad_mcp.detail) is the first step
+# of the ladder; TESS_TAIL is the coarser retry used when every preset
+# step is over the size cap. ``--detail medium`` with this tail is
+# exactly the ladder from before presets existed: (0.002, 0.008) at
+# 0.5 rad.
+TESS_TAIL: tuple[float, ...] = (0.008,)
 _TESS_MIN_LINEAR_MM = 1.0
-_TESS_ANGULAR_RAD = 0.5
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -158,6 +161,7 @@ class Outcome:
     error: str | None = None
     placement: dict[str, Any] | None = None
     parts: list[dict[str, Any]] = field(default_factory=list)
+    tessellation: dict[str, float] | None = None
 
 
 @dataclass
@@ -170,6 +174,7 @@ class GenerationResult:
     outcomes: list[Outcome] = field(default_factory=list)
     plan_error: str | None = None
     textures: scenery_textures.TextureSet | None = None
+    tessellation: dict[str, float | str] = field(default_factory=dict)
 
     @property
     def written(self) -> list[Outcome]:
@@ -434,10 +439,11 @@ def _write_coloured_glb(
     parts: list[_Part],
     out: Path,
     linear: float,
+    angular: float,
     textures: dict[str, scenery_textures.TextureChoice] | None = None,
     *,
     ktx2: bool = False,
-) -> dict[str, scenery_textures.TextureChoice]:
+) -> tuple[list[int], dict[str, scenery_textures.TextureChoice]]:
     """One mesh per part, each with a PBR material, fully rough and
     non-metallic so the scene's lighting does the shading.
 
@@ -456,8 +462,10 @@ def _write_coloured_glb(
     textures = textures or {}
     applied: dict[str, scenery_textures.TextureChoice] = {}
     scene = trimesh.Scene()
+    triangles: list[int] = []
     for name, brep, colour in parts:
-        verts, faces = load_and_tessellate(brep, linear, _TESS_ANGULAR_RAD)
+        verts, faces = load_and_tessellate(brep, linear, angular)
+        triangles.append(len(faces))
         mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
         mesh.fix_normals()
         choice = textures.get(name)
@@ -494,7 +502,7 @@ def _write_coloured_glb(
     if applied:
         data = _link_textures(data, applied, ktx2=ktx2)
     out.write_bytes(data)
-    return applied
+    return triangles, applied
 
 
 def _link_textures(
@@ -564,6 +572,32 @@ def _link_textures(
     return glb[:8] + total.to_bytes(4, "little") + chunk + rest
 
 
+@dataclass(frozen=True)
+class GlbWritten:
+    """One GLB that fitted its budget, and the step of the ladder it took."""
+
+    raw_bytes: int
+    gzip_bytes: int
+    linear_mm: float
+    fraction: float
+    angular_rad: float
+    step: int
+    triangles: list[int]
+    #: part name -> the texture it was given; a part missing here is flat.
+    textured: dict[str, scenery_textures.TextureChoice] = field(
+        default_factory=dict
+    )
+
+    def tessellation(self) -> dict[str, float]:
+        """The tolerances actually used, for ``report.json``."""
+        return {
+            "linearFraction": self.fraction,
+            "linearMm": _r(self.linear_mm),
+            "angularRad": self.angular_rad,
+            "ladderStep": self.step,
+        }
+
+
 def _glb_for(
     parts: list[_Part],
     bboxes: list[dict[str, float] | None],
@@ -571,28 +605,36 @@ def _glb_for(
     *,
     gzip_cap: int = GZIP_CAP_BYTES,
     raw_cap: int | None = None,
-    steps: tuple[float, ...] = _TESS_STEPS,
+    ladder: tuple[tuple[float, float], ...] | None = None,
     textures: dict[str, scenery_textures.TextureChoice] | None = None,
     ktx2: bool = False,
-) -> GlbSize:
-    """Export *parts* to one GLB at *out*; return its sizes and textures.
+) -> GlbWritten:
+    """Export *parts* to one GLB at *out* within the size budget.
 
-    Tessellation is relative to the whole model's size. Tries each step
-    in turn and keeps the first GLB within *gzip_cap* (and *raw_cap*, the
-    on-disk size, when given); raises ``ValueError`` when even the
-    coarsest is too big. The caps measure the GLB alone: UVs count, the
-    shared textures it references do not.
+    Tessellation is relative to the whole model's size. Tries each
+    ``(fraction, angular)`` step of *ladder* (default: the default
+    preset's) in turn and keeps the first GLB within *gzip_cap* (and
+    *raw_cap*, the on-disk size, when given); raises ``ValueError`` when
+    even the coarsest is too big. A finer preset therefore never breaks
+    a budget: it just falls further down the ladder. The caps measure
+    the GLB alone: UVs count, the shared textures it references do not.
     """
+    if ladder is None:
+        ladder = detail.resolve_scenery(tail=TESS_TAIL).ladder
     diagonal = _union_diagonal(bboxes)
     raw = gz = 0
-    for fraction in steps:
+    for step, (fraction, angular) in enumerate(ladder):
         linear = max(diagonal * fraction, _TESS_MIN_LINEAR_MM)
-        applied = _write_coloured_glb(parts, out, linear, textures, ktx2=ktx2)
+        triangles, applied = _write_coloured_glb(
+            parts, out, linear, angular, textures, ktx2=ktx2
+        )
         data = out.read_bytes()
         raw = len(data)
         gz = len(gzip.compress(data, compresslevel=9, mtime=0))
         if gz <= gzip_cap and (raw_cap is None or raw <= raw_cap):
-            return GlbSize(raw, gz, applied)
+            return GlbWritten(
+                raw, gz, linear, fraction, angular, step, triangles, applied
+            )
     out.unlink(missing_ok=True)
     if raw_cap is not None and raw > raw_cap:
         raise ValueError(
@@ -694,21 +736,27 @@ def generate(
     model: str,
     seed: int,
     max_models: int,
+    tessellation: detail.SceneryTessellation | None = None,
     textures: bool = True,
 ) -> GenerationResult:
     """Run the whole pipeline and write the outputs into *out_dir*.
+
+    *tessellation* defaults to the server-wide detail preset with this
+    command's coarsening tail.
 
     With *textures*, walls, roofs and trunks are textured from the shared
     set (:mod:`cad_mcp.scenery_textures`), which is written to
     ``<out_dir>/textures/`` when any written model uses it. KTX2 needs
     the ``ktx`` CLI; without it the GLBs reference the PNGs alone.
     """
+    tess = tessellation or detail.resolve_scenery(tail=TESS_TAIL)
     result = GenerationResult(
         course_id=course.id,
         model=model,
         seed=seed,
         max_models=max_models,
         llm_cad_sha=llm_cad_sha(),
+        tessellation=tess.as_report(),
     )
     history: list[Message] = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -775,10 +823,11 @@ def generate(
             if choices and result.textures is None:
                 result.textures = _texture_set(work / TEXTURE_DIR, encoder)
             try:
-                size = _glb_for(
+                written = _glb_for(
                     built,
                     bboxes,
                     glb,
+                    ladder=tess.ladder,
                     textures=choices,
                     ktx2=bool(result.textures and result.textures.ktx2),
                 )
@@ -788,9 +837,12 @@ def generate(
             except Exception as exc:  # a kernel failure in tessellation
                 outcome.error = f"ExportFailed: {type(exc).__name__}: {exc}"
                 continue
-            outcome.glb_bytes, outcome.glb_gzip_bytes = size.raw, size.gzip
-            for entry in outcome.parts:
-                applied = size.textured.get(entry["name"])
+            outcome.glb_bytes = written.raw_bytes
+            outcome.glb_gzip_bytes = written.gzip_bytes
+            outcome.tessellation = written.tessellation()
+            for entry, count in zip(outcome.parts, written.triangles, strict=True):
+                entry["triangles"] = count
+                applied = written.textured.get(entry["name"])
                 if applied is not None:
                     entry["texture"] = applied.texture
                     entry["uv"] = applied.projection
@@ -870,6 +922,7 @@ def _write_outputs(
         "maxModels": result.max_models,
         "llmCadSha": result.llm_cad_sha,
         "gzipCapBytes": GZIP_CAP_BYTES,
+        "tessellation": result.tessellation,
         "planError": result.plan_error,
         "textures": (
             {
@@ -891,6 +944,7 @@ def _write_outputs(
                 "glbBytes": o.glb_bytes,
                 "glbGzipBytes": o.glb_gzip_bytes,
                 "repaired": o.repaired,
+                "tessellation": o.tessellation,
                 "parts": o.parts,
                 "error": o.error,
             }

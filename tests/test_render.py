@@ -48,8 +48,8 @@ result = (
 # Golden perceptual hash for the bracket render (hash_size=16).
 # Allows hamming distance <= 10 for minor cross-platform font/AA diffs.
 BRACKET_GOLDEN_PHASH = (
-    "e963c30e6d253cf9969c7cb11a4b692c"
-    "69729b6d6996969894edc692b1696870"
+    "e963c30e6d253cf1969c7cb19a4b692c"
+    "69729b6d6996969894e5c792b1696870"
 )
 MAX_HAMMING = 10
 
