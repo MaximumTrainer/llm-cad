@@ -259,11 +259,15 @@ async def test_gen_ai_mesh_polycount_follows_the_preset() -> None:
     import os
     from unittest.mock import AsyncMock, patch
 
+    from cad_mcp.meshy import MeshyError
+
     with (
         patch.dict(os.environ, {"MESHY_API_KEY": "msy_test"}),
         patch("cad_mcp.tools.gen_ai_mesh.meshy") as mock_meshy,
     ):
-        mock_meshy.create_preview = AsyncMock(side_effect=RuntimeError("stop"))
+        mock_meshy.create_preview = AsyncMock(
+            side_effect=MeshyError(400, "stop", "test")
+        )
         for detail_name, expected in (("medium", 4000), ("ultra", 20000)):
             await mcp.call_tool(
                 "gen_ai_mesh", {"prompt": "a pawn", "detail": detail_name}
@@ -277,6 +281,27 @@ async def test_gen_ai_mesh_polycount_follows_the_preset() -> None:
         )
     )
     assert over["ok"] is False
+
+
+@pytest.mark.anyio
+async def test_meshy_is_asked_to_remesh_so_the_polycount_applies() -> None:
+    """Meshy ignores target_polycount unless should_remesh is set."""
+    import httpx
+
+    from cad_mcp import meshy
+
+    sent: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"result": "task-1"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await meshy.create_preview(
+            client, "key", prompt="a pawn", target_polycount=10000
+        )
+    assert sent[0]["should_remesh"] is True
+    assert sent[0]["target_polycount"] == 10000
 
 
 # ----------------------------------------------------------------------

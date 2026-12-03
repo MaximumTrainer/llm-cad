@@ -5,6 +5,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
+from cad_mcp import detail as mesh_detail
 from cad_mcp import session, validate
 from cad_mcp._logging import logged_tool
 from cad_mcp.envelope import fail, ok_data
@@ -17,6 +18,9 @@ def register(mcp: MCPServer) -> None:
         min_wall_mm: float = 1.2,
         max_overhang_deg: float = 45.0,
         part: str | None = None,
+        detail: str | None = None,
+        angular_tolerance: float | None = None,
+        tolerance: float | None = None,
         ctx: Context | None = None,
     ) -> str:
         """Validate the current model for printability.
@@ -33,12 +37,24 @@ def register(mcp: MCPServer) -> None:
             max_overhang_deg: Maximum overhang angle from vertical
                               before flagging. Default 45°.
             part: Validate only this part. Default: all parts.
+            detail: Mesh detail preset to validate at: ``low``,
+                    ``medium``, ``high`` (default) or ``ultra``. Match
+                    ``export_model`` to validate the mesh you will ship.
+            angular_tolerance: Angular deflection in radians (0.02-1.6),
+                    overriding the preset.
+            tolerance: Linear deflection in mm (min 0.01), overriding the
+                    preset.
 
         Returns:
             JSON report with all validation results and a list of
             issues found.  ``printable`` is true when no issues.
         """
         sess = session.for_context(ctx)
+
+        try:
+            tess = mesh_detail.resolve(detail, tolerance, angular_tolerance)
+        except mesh_detail.DetailError as exc:
+            return fail("DetailError", str(exc), hint=exc.hint)
 
         if part is not None:
             if part not in sess.parts:
@@ -74,7 +90,7 @@ def register(mcp: MCPServer) -> None:
 
             try:
                 report = validate.validate(
-                    brep, min_wall_mm, max_overhang_deg
+                    brep, min_wall_mm, max_overhang_deg, tess
                 )
             except Exception as exc:
                 per_part.append({

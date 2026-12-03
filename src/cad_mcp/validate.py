@@ -11,7 +11,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from cad_mcp.render import TESS_LINEAR, load_and_tessellate
+from cad_mcp.detail import Tessellation, resolve
+from cad_mcp.render import load_and_tessellate
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ def _overhang_analysis(
     verts: NDArray[np.float64],
     max_overhang_deg: float,
     max_regions: int = 5,
+    linear_mm: float = 0.1,
 ) -> dict[str, Any]:
     """Find and locate unsupported overhangs.
 
@@ -54,7 +56,7 @@ def _overhang_analysis(
     # Faces resting on the build plate need no support. The tolerance is
     # derived from the tessellation tolerance rather than a magic 0.1:
     # below that, a "flat" face is indistinguishable from faceting.
-    bed_tol = TESS_LINEAR * 2.0
+    bed_tol = linear_mm * 2.0
     min_z = float(verts[:, 2].min())
     on_bed = centroids[:, 2] < (min_z + bed_tol)
     candidates = downward & ~on_bed
@@ -173,6 +175,7 @@ def _wall_thickness(
     faces_arr: NDArray[np.int32],
     min_wall_mm: float,
     max_samples: int = 400,
+    linear_mm: float = 0.1,
 ) -> dict[str, Any]:
     """Measure wall thickness by casting a ray into the material.
 
@@ -216,7 +219,7 @@ def _wall_thickness(
 
     # Start just inside the surface so the ray does not re-hit its origin
     # face, and travel inward.
-    epsilon = max(TESS_LINEAR * 0.5, 1e-4)
+    epsilon = max(linear_mm * 0.5, 1e-4)
     origins = centroids[idx] - normals[idx] * epsilon
     directions = -normals[idx]
 
@@ -263,7 +266,7 @@ def _wall_thickness(
         },
         "note": (
             f"Estimate from {len(distances)} sampled points; accurate to "
-            f"about the tessellation tolerance ({TESS_LINEAR}mm)."
+            f"about the tessellation tolerance ({linear_mm}mm)."
         ),
     }
 
@@ -272,16 +275,22 @@ def validate(
     brep_path: Path,
     min_wall_mm: float = 1.2,
     max_overhang_deg: float = 45.0,
+    tessellation: Tessellation | None = None,
 ) -> dict[str, Any]:
     """Run full validation on a tessellated BREP mesh.
 
     Returns a dict with watertight, manifold, volume, mass,
-    wall-thickness, and overhang results.
+    wall-thickness, and overhang results. *tessellation* defaults to the
+    server-wide detail; the bed tolerance and the wall-thickness ray
+    offset scale with its linear deflection.
     """
     import manifold3d
     import trimesh
 
-    verts, faces_arr = load_and_tessellate(brep_path)
+    tess = tessellation or resolve()
+    verts, faces_arr = load_and_tessellate(
+        brep_path, tess.linear, tess.angular
+    )
 
     tri_mesh = trimesh.Trimesh(vertices=verts, faces=faces_arr)
     tri_mesh.merge_vertices()
@@ -305,8 +314,12 @@ def validate(
     maxs = verts.max(axis=0)
     dims = maxs - mins
 
-    wall = _wall_thickness(verts, faces_arr, min_wall_mm)
-    overhangs = _overhang_analysis(faces_arr, verts, max_overhang_deg)
+    wall = _wall_thickness(
+        verts, faces_arr, min_wall_mm, linear_mm=tess.linear
+    )
+    overhangs = _overhang_analysis(
+        faces_arr, verts, max_overhang_deg, linear_mm=tess.linear
+    )
 
     issues: list[str] = []
     if not watertight:
@@ -335,6 +348,7 @@ def validate(
         "manifold": is_manifold,
         "manifold_status": str(status),
         "triangle_count": len(faces_arr),
+        "tessellation": tess.as_report(),
         "volume_mm3": round(volume_mm3, 2),
         "mass_pla_g": mass_pla_g,
         "bbox": {

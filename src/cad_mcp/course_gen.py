@@ -15,10 +15,11 @@ no MCP host in the loop:
    model one repair round with the structured error;
 4. colour every part (the model's hex, else a palette default from the
    part's name or the model's role -- see :mod:`cad_mcp.scenery_palette`)
-   and tessellate to GLB at a tolerance scaled to the model's size (scenery
-   is metres across, and the 0.1 mm export tolerance would produce
-   millions of triangles), coarsening once if the gzipped size is over
-   the 500 KB cap;
+   and tessellate to GLB at the requested detail (``--detail``, see
+   :mod:`cad_mcp.detail`), with the linear deflection scaled to the
+   model's size (scenery is metres across, and the 0.1 mm export
+   tolerance would produce millions of triangles), stepping down a
+   coarsening ladder while the gzipped size is over the 500 KB cap;
 5. write ``<slug>.glb``, ``placements.json`` and ``report.json``.
 
 Determinism: given the same model replies, every output byte is a
@@ -40,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cad_mcp import sandbox, scenery_palette
+from cad_mcp import detail, sandbox, scenery_palette
 from cad_mcp.llm_client import Message, ModelClient, ModelError
 from cad_mcp.paths import safe_output_path
 
@@ -51,11 +52,13 @@ BANK_SIDES = ("left", "right", "centre")
 
 # Tessellation for scenery. Linear deflection is a fraction of the
 # model's bounding-box diagonal, floored so a tiny model is not
-# over-refined; the second step is the coarser retry used when the first
-# GLB is over the size cap.
-_TESS_STEPS = (0.002, 0.008)
+# over-refined. The requested preset (cad_mcp.detail) is the first step
+# of the ladder; TESS_TAIL is the coarser retry used when every preset
+# step is over the size cap. ``--detail medium`` with this tail is
+# exactly the ladder from before presets existed: (0.002, 0.008) at
+# 0.5 rad.
+TESS_TAIL: tuple[float, ...] = (0.008,)
 _TESS_MIN_LINEAR_MM = 1.0
-_TESS_ANGULAR_RAD = 0.5
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -150,7 +153,8 @@ class Outcome:
     repaired: bool = False
     error: str | None = None
     placement: dict[str, Any] | None = None
-    parts: list[dict[str, str]] = field(default_factory=list)
+    parts: list[dict[str, Any]] = field(default_factory=list)
+    tessellation: dict[str, float] | None = None
 
 
 @dataclass
@@ -162,6 +166,7 @@ class GenerationResult:
     llm_cad_sha: str
     outcomes: list[Outcome] = field(default_factory=list)
     plan_error: str | None = None
+    tessellation: dict[str, float | str] = field(default_factory=dict)
 
     @property
     def written(self) -> list[Outcome]:
@@ -413,8 +418,8 @@ def _union_diagonal(bboxes: list[dict[str, float] | None]) -> float:
 
 
 def _write_coloured_glb(
-    parts: list[_Part], out: Path, linear: float
-) -> None:
+    parts: list[_Part], out: Path, linear: float, angular: float
+) -> list[int]:
     """One mesh per part, each with a flat PBR ``baseColorFactor``.
 
     The same shape as virtualrow's kit GLBs: no textures, one material
@@ -428,8 +433,10 @@ def _write_coloured_glb(
     from cad_mcp.render import load_and_tessellate
 
     scene = trimesh.Scene()
+    triangles: list[int] = []
     for name, brep, colour in parts:
-        verts, faces = load_and_tessellate(brep, linear, _TESS_ANGULAR_RAD)
+        verts, faces = load_and_tessellate(brep, linear, angular)
+        triangles.append(len(faces))
         mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
         mesh.fix_normals()
         mesh.visual = TextureVisuals(
@@ -442,6 +449,29 @@ def _write_coloured_glb(
         )
         scene.add_geometry(mesh, geom_name=name, node_name=name)
     out.write_bytes(scene.export(file_type="glb"))
+    return triangles
+
+
+@dataclass(frozen=True)
+class GlbWritten:
+    """One GLB that fitted its budget, and the step of the ladder it took."""
+
+    raw_bytes: int
+    gzip_bytes: int
+    linear_mm: float
+    fraction: float
+    angular_rad: float
+    step: int
+    triangles: list[int]
+
+    def tessellation(self) -> dict[str, float]:
+        """The tolerances actually used, for ``report.json``."""
+        return {
+            "linearFraction": self.fraction,
+            "linearMm": _r(self.linear_mm),
+            "angularRad": self.angular_rad,
+            "ladderStep": self.step,
+        }
 
 
 def _glb_for(
@@ -451,25 +481,31 @@ def _glb_for(
     *,
     gzip_cap: int = GZIP_CAP_BYTES,
     raw_cap: int | None = None,
-    steps: tuple[float, ...] = _TESS_STEPS,
-) -> tuple[int, int]:
-    """Export *parts* to one GLB at *out*; return (raw bytes, gzipped bytes).
+    ladder: tuple[tuple[float, float], ...] | None = None,
+) -> GlbWritten:
+    """Export *parts* to one GLB at *out* within the size budget.
 
-    Tessellation is relative to the whole model's size. Tries each step
-    in turn and keeps the first GLB within *gzip_cap* (and *raw_cap*, the
-    on-disk size, when given); raises ``ValueError`` when even the
-    coarsest is too big.
+    Tessellation is relative to the whole model's size. Tries each
+    ``(fraction, angular)`` step of *ladder* (default: the default
+    preset's) in turn and keeps the first GLB within *gzip_cap* (and
+    *raw_cap*, the on-disk size, when given); raises ``ValueError`` when
+    even the coarsest is too big. A finer preset therefore never breaks
+    a budget: it just falls further down the ladder.
     """
+    if ladder is None:
+        ladder = detail.resolve_scenery(tail=TESS_TAIL).ladder
     diagonal = _union_diagonal(bboxes)
     raw = gz = 0
-    for fraction in steps:
+    for step, (fraction, angular) in enumerate(ladder):
         linear = max(diagonal * fraction, _TESS_MIN_LINEAR_MM)
-        _write_coloured_glb(parts, out, linear)
+        triangles = _write_coloured_glb(parts, out, linear, angular)
         data = out.read_bytes()
         raw = len(data)
         gz = len(gzip.compress(data, compresslevel=9, mtime=0))
         if gz <= gzip_cap and (raw_cap is None or raw <= raw_cap):
-            return raw, gz
+            return GlbWritten(
+                raw, gz, linear, fraction, angular, step, triangles
+            )
     out.unlink(missing_ok=True)
     if raw_cap is not None and raw > raw_cap:
         raise ValueError(
@@ -571,14 +607,21 @@ def generate(
     model: str,
     seed: int,
     max_models: int,
+    tessellation: detail.SceneryTessellation | None = None,
 ) -> GenerationResult:
-    """Run the whole pipeline and write the outputs into *out_dir*."""
+    """Run the whole pipeline and write the outputs into *out_dir*.
+
+    *tessellation* defaults to the server-wide detail preset with this
+    command's coarsening tail.
+    """
+    tess = tessellation or detail.resolve_scenery(tail=TESS_TAIL)
     result = GenerationResult(
         course_id=course.id,
         model=model,
         seed=seed,
         max_models=max_models,
         llm_cad_sha=llm_cad_sha(),
+        tessellation=tess.as_report(),
     )
     history: list[Message] = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -635,14 +678,18 @@ def generate(
             filename = f"{plan.slug}.glb"
             glb = work / filename
             try:
-                raw, gz = _glb_for(built, bboxes, glb)
+                written = _glb_for(built, bboxes, glb, ladder=tess.ladder)
             except ValueError as exc:
                 outcome.error = f"SizeCapExceeded: {exc}"
                 continue
             except Exception as exc:  # a kernel failure in tessellation
                 outcome.error = f"ExportFailed: {type(exc).__name__}: {exc}"
                 continue
-            outcome.glb_bytes, outcome.glb_gzip_bytes = raw, gz
+            outcome.glb_bytes = written.raw_bytes
+            outcome.glb_gzip_bytes = written.gzip_bytes
+            outcome.tessellation = written.tessellation()
+            for entry, count in zip(outcome.parts, written.triangles, strict=True):
+                entry["triangles"] = count
             outcome.filename = filename
             staged[filename] = glb
 
@@ -675,6 +722,7 @@ def _write_outputs(
         "maxModels": result.max_models,
         "llmCadSha": result.llm_cad_sha,
         "gzipCapBytes": GZIP_CAP_BYTES,
+        "tessellation": result.tessellation,
         "planError": result.plan_error,
         "models": [
             {
@@ -685,6 +733,7 @@ def _write_outputs(
                 "glbBytes": o.glb_bytes,
                 "glbGzipBytes": o.glb_gzip_bytes,
                 "repaired": o.repaired,
+                "tessellation": o.tessellation,
                 "parts": o.parts,
                 "error": o.error,
             }

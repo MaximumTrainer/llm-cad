@@ -6,6 +6,7 @@ import base64
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ImageContent, TextContent
 
+from cad_mcp import detail as mesh_detail
 from cad_mcp import render, session
 from cad_mcp._logging import logged_tool
 from cad_mcp.envelope import fail
@@ -20,6 +21,9 @@ def register(mcp: MCPServer) -> None:
         width: int = 800,
         height: int = 600,
         parts: list[str] | None = None,
+        detail: str | None = None,
+        angular_tolerance: float | None = None,
+        tolerance: float | None = None,
         ctx: Context | None = None,
     ) -> list[TextContent | ImageContent]:
         """Render the current assembly as a multi-view PNG grid.
@@ -34,8 +38,23 @@ def register(mcp: MCPServer) -> None:
             width:  Total image width in pixels (default 800).
             height: Total image height in pixels (default 600).
             parts:  Part names to render. Default: all parts with geometry.
+            detail: Mesh detail preset for the preview: ``low``,
+                    ``medium``, ``high`` (default) or ``ultra``. Use the
+                    same value as ``export_model`` to see what will ship.
+            angular_tolerance: Angular deflection in radians (0.02-1.6),
+                    overriding the preset. Smaller = rounder curves.
+            tolerance: Linear deflection in mm (min 0.01), overriding the
+                    preset.
         """
         sess = session.for_context(ctx)
+
+        try:
+            tess = mesh_detail.resolve(detail, tolerance, angular_tolerance)
+        except mesh_detail.DetailError as exc:
+            return [TextContent(
+                type="text",
+                text=fail("DetailError", str(exc), hint=exc.hint),
+            )]
 
         if parts is not None:
             bad = [n for n in parts if n not in sess.parts]
@@ -58,7 +77,9 @@ def register(mcp: MCPServer) -> None:
             if not brep.exists():
                 continue
             try:
-                verts, faces = render.load_and_tessellate(brep)
+                verts, faces = render.load_and_tessellate(
+                    brep, tess.linear, tess.angular
+                )
                 verts = apply_transform(verts, part.translate, part.rotate)
                 part_meshes.append(PartMesh(
                     verts=verts,
@@ -112,17 +133,19 @@ def register(mcp: MCPServer) -> None:
         rendered_names = [
             p.name for p in render_parts if sess.has_model(p.name)
         ]
-        detail = (
+        caption = (
             f"Rendered {len(view_list)} view(s): "
             f"{', '.join(view_list)}  "
             f"({eff_w}x{eff_h} px)  "
             f"Parts: {', '.join(rendered_names)}  "
-            f"Backend: {render.active_backend()}"
+            f"Backend: {render.active_backend()}  "
+            f"Detail: {tess.preset} "
+            f"({tess.linear} mm, {tess.angular} rad)"
         )
         if clamp_note:
-            detail += f"  ({clamp_note})"
+            caption += f"  ({clamp_note})"
 
         return [
             ImageContent(type="image", data=b64, mime_type="image/png"),
-            TextContent(type="text", text=detail),
+            TextContent(type="text", text=caption),
         ]
