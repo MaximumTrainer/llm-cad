@@ -14,7 +14,9 @@ write to the user's home directory and a raw `_socket` both succeeded.
 Read SPEC N1. Two layers, and they are not equivalent:
 
 - **OS-enforced** (hard guarantees): timeout, memory, file size, process
-  count, process-tree kill.
+  count, process-tree kill. The exception is memory on macOS, which
+  Darwin does not enforce; a parent-side footprint watchdog holds it
+  there, best-effort.
 - **In-process** (defence in depth): filesystem confinement, network,
   process creation, import policy.
 

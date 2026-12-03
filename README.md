@@ -107,7 +107,7 @@ affects. Defaults are the ones in the code, not aspirations.
 | Variable | Default | Description |
 |---|---|---|
 | `CAD_MCP_SANDBOX_TIMEOUT_S` | `30` | Wall-clock limit for one execution. |
-| `CAD_MCP_SANDBOX_MEM_MB` | `2048` | Memory cap. Enforced on Linux and Windows; **not on macOS** — see SPEC N1. |
+| `CAD_MCP_SANDBOX_MEM_MB` | `2048` | Memory cap. Enforced by the OS on Linux and Windows; on macOS, best-effort via a footprint watchdog — see SPEC N1. |
 | `CAD_MCP_SANDBOX_FILE_MB` | `512` | Largest file model code may write. |
 | `CAD_MCP_SANDBOX_MAX_PROCS` | `max(256, cpus x 32)` | Runaway-spawn brake, not a precise cap — see SPEC N1. |
 | `CAD_MCP_WARM_WORKER` | `1` | `0` disables the pre-warmed worker, so every execution pays the ~3.3s CadQuery import. |
