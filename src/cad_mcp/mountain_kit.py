@@ -428,8 +428,15 @@ def _generate_one(
         filename = filename_for(recipe.id, lod)
         glb = work / filename
         try:
-            raw, gz = course_gen._glb_for(
-                built, bboxes, glb, steps=_TESS_STEPS, **_caps(lod)
+            # Mountains have no walls, roofs or trunks: always flat.
+            caps = _caps(lod)
+            raw, gz, _ = course_gen._glb_for(
+                built,
+                bboxes,
+                glb,
+                steps=_TESS_STEPS,
+                gzip_cap=caps["gzip_cap"],
+                raw_cap=caps["raw_cap"],
             )
         except ValueError as exc:
             outcome.error = f"SizeCapExceeded ({lod}): {exc}"

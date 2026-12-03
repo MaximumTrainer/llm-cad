@@ -350,6 +350,7 @@ def test_writes_glbs_placements_and_report(
         "placements.json",
         "reed-bank.glb",
         "report.json",
+        "textures",
     ]
 
     for glb in out.glob("*.glb"):
@@ -357,12 +358,22 @@ def test_writes_glbs_placements_and_report(
         assert data[:4] == b"glTF"
         assert len(gzip.compress(data, mtime=0)) <= course_gen.GZIP_CAP_BYTES
 
-    # Every mesh in every GLB carries a flat colour, and it is the one the
-    # report says was chosen.
+    # Every flat mesh carries the colour the report says was chosen; a
+    # textured one (the boathouse's walls and roof) a white factor, so the
+    # texture's own colour shows.
     report = json.loads((out / "report.json").read_text())
     for m in report["models"]:
-        expected = {p["name"]: p["colour"] for p in m["parts"]}
+        expected = {
+            p["name"]: "#FFFFFF" if p["texture"] else p["colour"] for p in m["parts"]
+        }
         assert _glb_colours(out / m["filename"]) == expected
+    by_slug = {m["slug"]: m for m in report["models"]}
+    boathouse = by_slug["lake-quinsig-boathouse"]
+    assert [p["texture"] for p in boathouse["parts"]] == [
+        "wall_clapboard",
+        "roof_slate",
+        None,
+    ]
 
     placements = json.loads((out / "placements.json").read_text())
     assert isinstance(placements, list) and len(placements) == 3
@@ -399,8 +410,9 @@ def test_same_seed_gives_identical_bytes(
     two_runs: tuple[Path, Path, StubClient],
 ) -> None:
     a, b, _ = two_runs
-    names = sorted(p.name for p in a.iterdir())
-    assert names == sorted(p.name for p in b.iterdir())
+    names = sorted(str(p.relative_to(a)) for p in a.rglob("*") if p.is_file())
+    assert names == sorted(str(p.relative_to(b)) for p in b.rglob("*") if p.is_file())
+    assert "textures/SOURCES.json" in names
     for name in names:
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
 
