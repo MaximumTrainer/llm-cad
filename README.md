@@ -199,11 +199,11 @@ Actions.
 export LLM_CAD_MODEL_API_KEY=...        # required; never printed
 uv run llm-cad generate-course \
   --course-json course-1.json --out out/ \
-  [--model <id>] [--seed 0] [--max-models 3]
+  [--model <id>] [--seed 0] [--max-models 3] [--no-textures]
 ```
 
 It writes `<slug>.glb` per model (each at most 500 KB gzipped, every part
-flat-coloured from virtualrow's scenery palette, with defaults by part name and
+coloured from virtualrow's scenery palette, with defaults by part name and
 role when the model gives no colour), `placements.json`
 (`modelId`, `filename`, `distanceAlongRouteMeters`, `bankSide`,
 `lateralOffsetMeters`, `orientationDegrees`, `scale`) and `report.json` (model,
@@ -216,6 +216,17 @@ calls an OpenAI-compatible `/chat/completions` endpoint, OpenRouter by default
 (`anthropic/claude-sonnet-5`); set `LLM_CAD_MODEL_BASE_URL` to use another.
 `LLM_CAD_MODEL_PROVIDER=anthropic|openai-compatible` overrides the choice. With
 the same model replies the output is byte-identical; see SPEC §10.5.
+
+Building walls, roofs and tree trunks are textured: they get `TEXCOORD_0` (in
+metres / 2.5) and a material that points at a shared texture set in
+`textures/` beside the GLBs, as `.ktx2` (UASTC, mipmapped, through
+`KHR_texture_basisu`) with a `.png` fallback, plus a normal map. Every other
+part stays flat-coloured, and `--no-textures` turns texturing off. The set is
+generated procedurally and released CC0-1.0; `textures/SOURCES.json` and
+`textures/LICENSES.md` credit it. KTX2 needs KhronosGroup's
+[`ktx` CLI](https://github.com/KhronosGroup/KTX-Software/releases) (4.3+) on
+`PATH` or in `LLM_CAD_KTX`; without it the set is PNG only. `uv run llm-cad
+generate-textures --out textures/` writes the set on its own.
 
 ### Mountain kit
 
