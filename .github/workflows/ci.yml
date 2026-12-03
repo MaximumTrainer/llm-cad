@@ -55,6 +55,16 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --all-extras
+      # KhronosGroup's ktx CLI, so the scenery textures' real KTX2 path
+      # (UASTC, Zstandard, mip chain) is tested rather than only the stub
+      # encoder (issue #45). One runner is enough: the encoder is theirs.
+      - name: install KTX-Software (ktx CLI)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ktx.deb" \
+            https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.deb
+          sudo apt-get install -y "$RUNNER_TEMP/ktx.deb"
+          ktx --version
       # Under 30s, and it covers the envelope, argument handling and the
       # error paths -- so a broken PR usually fails here, minutes before
       # the geometry tests finish.

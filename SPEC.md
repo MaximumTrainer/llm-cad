@@ -393,7 +393,8 @@ no MCP tool and changes no tool's behaviour.
 
 ```
 llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed <int>] [--max-models 3]
-                        [--detail low|medium|high|ultra] [--tess-linear <fraction>] [--tess-angular <rad>]
+                        [--detail low|medium|high|ultra] [--tess-linear <fraction>] [--tess-angular <rad>] [--no-textures]
+llm-cad generate-textures --out <dir> [--png-only]
 ```
 
 - H1: **Input.** The caller supplies the course file; nothing but the
@@ -416,12 +417,15 @@ llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed 
   orientationDegrees, scale}` with `modelId = r-<courseId>-<slug>` and
   `bankSide` in `left|right|centre`, distance clamped onto the route; and
   `report.json` with the model id, seed, llm-cad git SHA, per-GLB raw and
-  gzipped bytes, and every per-model failure. Writes go through
+  gzipped bytes, each part's colour and texture, the texture set used,
+  and every per-model failure. When any written part is textured (H9),
+  also `textures/`, the shared texture set. Writes go through
   `cad_mcp.paths.safe_output_path`.
 - H5: **Size.** Tessellation scales with the model's bounding-box diagonal
   (scenery is metres across), at the requested detail (§6.1). A GLB over
   500 KB gzipped is retried down the coarsening ladder (D4), ending at the
-  old coarser step, then reported as a failure and not written.
+  old coarser step, then reported as a failure and not written. The cap
+  measures the GLB with its UVs; the shared textures are not in it.
 - H6: **Exit codes.** `0`: at least one GLB written. `1`: nothing usable
   (`report.json` says why). `2`: could not start (missing key, unreadable
   course, bad arguments), and nothing is written.
@@ -430,8 +434,10 @@ llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed 
   formatting and no timestamps or paths for the JSON). Provider-side
   sampling with a pinned model and seed is best effort.
 - H8: **Colour.** Every model is one or more parts, and every part is
-  exported as its own GLB mesh with a flat PBR `baseColorFactor` (no
-  textures, metallic 0, roughness 1), matching virtualrow's scenery kit.
+  exported as its own GLB mesh with a PBR material (metallic 0, roughness
+  1). An untextured part has a flat `baseColorFactor`, matching
+  virtualrow's flat scenery kit; a textured part (H9) has a white factor
+  and the texture.
   A part's colour is the model's `#RRGGBB` when valid, else the first
   palette keyword in the part's name ("roof", "reeds", "parapet" ...),
   else the model's role default (hero landmark: clapboard `#C9BFA8`, bank
@@ -439,8 +445,39 @@ llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed 
   `#B5B0A6`. The palette is virtualrow's (`src/cad_mcp/scenery_palette.py`),
   it is offered to the model in the prompt, and `report.json` records each
   part's colour and which rule chose it. No part is exported uncoloured.
+- H9: **Textures** (llm-cad #45, virtualrow #846 / #847). Building walls
+  and roofs and tree bark are textured unless `--no-textures` is given.
+  The part name decides whether a part is a wall, roof or trunk (windows,
+  doors, trim and foliage never are); the material comes from the part
+  name, else the model's slug, description and part names, else the
+  family whose average colour is nearest the part's H8 colour. Families:
+  facades `wall_brick`, `wall_stone`, `wall_render`, `wall_clapboard`;
+  roofs `roof_slate`, `roof_tile`; bark `bark_deciduous`,
+  `bark_coniferous`, `bark_birch`, `bark_palm`.
+  - UVs: `TEXCOORD_0` in metres / 2.5, so a texture tile is 2.5 m. Walls
+    and roofs are projected per plane (u along the face, v up it or up
+    the slope); trunks and branches cylindrically about each piece's own
+    axis, u being arc length, with planar end caps. A part whose UVs
+    cannot be made keeps its flat colour.
+  - Materials reference the shared set by uri, `textures/<name>.png` as
+    the texture's `source` and, when KTX2 was encoded, `textures/<name>.ktx2`
+    through `KHR_texture_basisu` (in `extensionsUsed`, not required), plus a
+    `textures/<name>_normal.*` tangent-space normal map. Nothing is embedded.
+  - The set (`src/cad_mcp/scenery_textures.py`) is procedural, generated
+    from fixed seeds, released CC0-1.0, and byte-identical across runs as
+    PNG. KTX2 is UASTC with Zstandard and a full mip chain, encoded by
+    KhronosGroup's `ktx` CLI (KTX-Software 4.3+, from PATH or
+    `LLM_CAD_KTX`); without it the set and the GLBs are PNG only and
+    `report.json` says so. Facades and roofs are at most 512 px square;
+    bark is 256 px and the four bark families' KTX2 files total at most
+    1 MB. `textures/SOURCES.json` lists every file with its size, SHA-256,
+    licence and source, and `textures/LICENSES.md` is a fragment for
+    virtualrow's `LICENSES.md`.
+  - `llm-cad generate-textures` writes the same set on its own, with no
+    model call.
 
-Tests: `tests/test_generate_course.py`, with the model stubbed.
+Tests: `tests/test_generate_course.py` (model stubbed) and
+`tests/test_scenery_textures.py`.
 
 ### 10.6 Headless mountain kit (`llm-cad generate-mountain-kit`)
 

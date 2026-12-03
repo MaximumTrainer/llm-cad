@@ -12,7 +12,12 @@ Subcommands:
     and LOD1 each) from the ``mountains/`` prompt bundle, for
     virtualrow's one-shot mountain-kit workflow (issue #46).
 
-Exit codes, for both:
+``generate-textures``
+    Write the shared scenery texture set (KTX2 + PNG, ``SOURCES.json``,
+    ``LICENSES.md``) on its own, for virtualrow to ship once (issue #45).
+    No model call. Exit ``0`` on success, ``2`` when it cannot write.
+
+Exit codes, for the two model-driven commands:
 
 * ``0`` -- at least one GLB (for the kit: one LOD0 + LOD1 pair) was
   written;
@@ -29,7 +34,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from cad_mcp import course_gen, detail, mountain_kit
+from cad_mcp import course_gen, detail, mountain_kit, scenery_textures
 from cad_mcp.llm_client import (
     ANTHROPIC_DEFAULT_MODEL,
     API_KEY_ENV,
@@ -160,6 +165,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="most models to generate (default: 3)",
     )
+    gen.add_argument(
+        "--no-textures",
+        dest="textures",
+        action="store_false",
+        help=(
+            "export every part flat-coloured, with no UVs and no textures/ "
+            "directory (default: walls, roofs and trunks are textured)"
+        ),
+    )
     _add_detail_flags(gen)
 
     kit = sub.add_parser(
@@ -213,6 +227,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="write placeholder GLBs with no model call and no API key",
     )
     _add_detail_flags(kit)
+
+    tex = sub.add_parser(
+        "generate-textures",
+        help="write the shared scenery texture set",
+        description=(
+            "Write the shared wall, roof and bark textures that textured "
+            "scenery GLBs reference: <name>.png and <name>_normal.png, "
+            "<name>.ktx2 (UASTC, mipmapped) when KhronosGroup's ktx CLI is "
+            f"on PATH or in ${scenery_textures.KTX_ENV}, SOURCES.json and "
+            "LICENSES.md. No model call."
+        ),
+    )
+    tex.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        metavar="DIR",
+        help="directory to write the texture set",
+    )
+    tex.add_argument(
+        "--png-only",
+        action="store_true",
+        help="skip KTX2 even when the ktx CLI is available",
+    )
     return parser
 
 
@@ -276,6 +314,7 @@ def generate_course(args: argparse.Namespace, client: ModelClient | None = None)
         seed=args.seed,
         max_models=args.max_models,
         tessellation=tess,
+        textures=args.textures,
     )
 
     for outcome in result.outcomes:
@@ -345,6 +384,22 @@ def generate_mountain_kit(
     return EXIT_NOTHING_USABLE
 
 
+def generate_textures(args: argparse.Namespace) -> int:
+    encoder = None if args.png_only else scenery_textures.find_encoder()
+    if encoder is None and not args.png_only:
+        print(
+            "llm-cad: no ktx CLI found (KTX-Software 4.3+); writing PNG only.",
+            file=sys.stderr,
+        )
+    try:
+        written = scenery_textures.write_set(args.out, encoder)
+    except (OSError, RuntimeError) as exc:
+        print(f"llm-cad: could not write the texture set: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"wrote {len(written.files)} files to {args.out}")
+    return EXIT_OK
+
+
 def main(
     argv: Sequence[str] | None = None, *, client: ModelClient | None = None
 ) -> int:
@@ -353,6 +408,8 @@ def main(
         return generate_course(args, client)
     if args.command == "generate-mountain-kit":
         return generate_mountain_kit(args, client)
+    if args.command == "generate-textures":
+        return generate_textures(args)
     return EXIT_USAGE  # pragma: no cover - argparse enforces the choices
 
 

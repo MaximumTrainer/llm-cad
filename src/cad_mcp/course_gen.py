@@ -27,6 +27,7 @@ function of the inputs. Nothing records a time, a temp path or a random
 id; floats are rounded; JSON is written with sorted, fixed formatting;
 tessellation and GLB export are already byte-stable (SPEC N4).
 """
+
 from __future__ import annotations
 
 import gzip
@@ -39,9 +40,11 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from cad_mcp import detail, sandbox, scenery_palette
+import numpy as np
+
+from cad_mcp import detail, sandbox, scenery_palette, scenery_textures, scenery_uv
 from cad_mcp.llm_client import Message, ModelClient, ModelError
 from cad_mcp.paths import safe_output_path
 
@@ -82,10 +85,14 @@ Conventions every model must follow:
   extrusions. No fillets, no text, no lofts over many sections. The
   exported mesh must stay small.
 - Largest dimension at most 60 000 mm.
-- Colour is flat, one #RRGGBB per part, no textures: split a model into
-  parts wherever the real thing changes material (walls, roof, windows,
-  doors; deck, railings; trunk, foliage). Prefer this palette so models
-  match the existing scenery: {palette}.
+- One #RRGGBB per part: split a model into parts wherever the real
+  thing changes material (walls, roof, windows, doors; deck, railings;
+  trunk, foliage). Prefer this palette so models match the existing
+  scenery: {palette}.
+- Building walls, roofs and tree trunks are textured automatically from
+  their part name, so name them plainly ("walls", "roof", "trunk") and
+  say the material in the name or description ("brick walls", "slate
+  roof", "silver birch"). Write no UVs or textures yourself.
 
 Reply with one JSON object and nothing else, in this shape:
 {"models": [{
@@ -166,6 +173,7 @@ class GenerationResult:
     llm_cad_sha: str
     outcomes: list[Outcome] = field(default_factory=list)
     plan_error: str | None = None
+    textures: scenery_textures.TextureSet | None = None
     tessellation: dict[str, float | str] = field(default_factory=dict)
 
     @property
@@ -194,9 +202,7 @@ def load_course(path: Path) -> Course:
 
     distance = raw.get("distance_m", raw.get("distanceMeters"))
     distance_m = (
-        float(distance)
-        if isinstance(distance, int | float) and distance > 0
-        else None
+        float(distance) if isinstance(distance, int | float) and distance > 0 else None
     )
     lat = raw.get("center_lat", raw.get("lat"))
     lon = raw.get("center_lon", raw.get("lng"))
@@ -237,9 +243,7 @@ def course_prompt(course: Course, max_models: int) -> str:
         lines.append("Course gates in order: " + ", ".join(course.polygon_names))
     if course.notes:
         lines.append(f"Notes: {course.notes}")
-    upper = (
-        f"0 to {course.distance_m:.0f}" if course.distance_m else "0 or more"
-    )
+    upper = f"0 to {course.distance_m:.0f}" if course.distance_m else "0 or more"
     lines += [
         "",
         f"Design at most {max_models} model(s) that would make a rower "
@@ -407,6 +411,20 @@ def _r(value: float) -> float:
 
 _Part = tuple[str, Path, str]  # (name, brep, #RRGGBB)
 
+#: Where the shared texture set goes, relative to the GLBs.
+TEXTURE_DIR = "textures"
+
+# glTF sampler: linear, trilinear mips, repeat in both directions.
+_SAMPLER = {"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}
+_BASISU = "KHR_texture_basisu"
+
+
+class GlbSize(NamedTuple):
+    raw: int
+    gzip: int
+    #: part name -> the texture it was given; a part missing here is flat.
+    textured: dict[str, scenery_textures.TextureChoice]
+
 
 def _union_diagonal(bboxes: list[dict[str, float] | None]) -> float:
     boxes = [b for b in bboxes if b]
@@ -418,13 +436,22 @@ def _union_diagonal(bboxes: list[dict[str, float] | None]) -> float:
 
 
 def _write_coloured_glb(
-    parts: list[_Part], out: Path, linear: float, angular: float
-) -> list[int]:
-    """One mesh per part, each with a flat PBR ``baseColorFactor``.
+    parts: list[_Part],
+    out: Path,
+    linear: float,
+    angular: float,
+    textures: dict[str, scenery_textures.TextureChoice] | None = None,
+    *,
+    ktx2: bool = False,
+) -> tuple[list[int], dict[str, scenery_textures.TextureChoice]]:
+    """One mesh per part, each with a PBR material, fully rough and
+    non-metallic so the scene's lighting does the shading.
 
-    The same shape as virtualrow's kit GLBs: no textures, one material
-    per part, fully rough and non-metallic so the scene's lighting does
-    the shading.
+    A part named in *textures* gets ``TEXCOORD_0`` and a material that
+    samples the shared texture set by uri (see :func:`_link_textures`);
+    every other part, and any part whose UVs cannot be made, keeps a flat
+    ``baseColorFactor`` -- the same shape as virtualrow's flat kit GLBs.
+    Returns the parts that were textured.
     """
     import trimesh
     from trimesh.visual.material import PBRMaterial
@@ -432,6 +459,8 @@ def _write_coloured_glb(
 
     from cad_mcp.render import load_and_tessellate
 
+    textures = textures or {}
+    applied: dict[str, scenery_textures.TextureChoice] = {}
     scene = trimesh.Scene()
     triangles: list[int] = []
     for name, brep, colour in parts:
@@ -439,17 +468,108 @@ def _write_coloured_glb(
         triangles.append(len(faces))
         mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
         mesh.fix_normals()
+        choice = textures.get(name)
+        uv = None
+        if choice is not None:
+            project = (
+                scenery_uv.cylindrical
+                if choice.projection == "cylindrical"
+                else scenery_uv.planar
+            )
+            try:
+                v2, f2, uv = project(np.asarray(mesh.vertices), np.asarray(mesh.faces))
+            except (ValueError, IndexError, np.linalg.LinAlgError):
+                uv = None  # keep the flat colour rather than lose the part
+            else:
+                mesh = trimesh.Trimesh(vertices=v2, faces=f2, process=False)
+                applied[name] = choice
         mesh.visual = TextureVisuals(
+            uv=uv,
             material=PBRMaterial(
                 name=name,
-                baseColorFactor=scenery_palette.rgba(colour),
+                # A texture carries its own colour: the factor is white.
+                baseColorFactor=(
+                    [1.0, 1.0, 1.0, 1.0]
+                    if uv is not None
+                    else scenery_palette.rgba(colour)
+                ),
                 metallicFactor=0.0,
                 roughnessFactor=1.0,
-            )
+            ),
         )
         scene.add_geometry(mesh, geom_name=name, node_name=name)
-    out.write_bytes(scene.export(file_type="glb"))
-    return triangles
+    data = scene.export(file_type="glb")
+    if applied:
+        data = _link_textures(data, applied, ktx2=ktx2)
+    out.write_bytes(data)
+    return triangles, applied
+
+
+def _link_textures(
+    glb: bytes,
+    textured: dict[str, scenery_textures.TextureChoice],
+    *,
+    ktx2: bool,
+) -> bytes:
+    """Point each textured mesh's material at the shared texture set.
+
+    Images are referenced by uri (``textures/<name>.png``), never embedded,
+    so every model on a course shares one GPU texture. With *ktx2* the
+    texture's ``KHR_texture_basisu`` source is the ``.ktx2`` and the PNG
+    stays as the plain ``source``, which is the extension's own fallback,
+    so the extension is used but not required. Only the JSON chunk
+    changes; the binary chunk is copied as it is.
+    """
+    json_len = int.from_bytes(glb[12:16], "little")
+    gltf: dict[str, Any] = json.loads(glb[20 : 20 + json_len])
+    rest = glb[20 + json_len :]
+
+    images: list[dict[str, Any]] = []
+    textures: list[dict[str, Any]] = []
+    index: dict[str, int] = {}
+
+    def texture(stem: str) -> int:
+        if stem not in index:
+            images.append({"uri": f"{TEXTURE_DIR}/{stem}.png", "mimeType": "image/png"})
+            entry: dict[str, Any] = {"sampler": 0, "source": len(images) - 1}
+            if ktx2:
+                images.append(
+                    {"uri": f"{TEXTURE_DIR}/{stem}.ktx2", "mimeType": "image/ktx2"}
+                )
+                entry["extensions"] = {_BASISU: {"source": len(images) - 1}}
+            textures.append(entry)
+            index[stem] = len(textures) - 1
+        return index[stem]
+
+    materials: list[dict[str, Any]] = gltf.setdefault("materials", [])
+    for mesh in gltf.get("meshes", []):
+        choice = textured.get(mesh.get("name"))
+        if choice is None:
+            continue
+        for prim in mesh["primitives"]:
+            # A fresh material per textured mesh: the exporter may share
+            # one between parts whose flat materials happened to match.
+            material = json.loads(json.dumps(materials[prim["material"]]))
+            pbr = material.setdefault("pbrMetallicRoughness", {})
+            pbr["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+            pbr["baseColorTexture"] = {"index": texture(choice.texture)}
+            material["normalTexture"] = {"index": texture(f"{choice.texture}_normal")}
+            materials.append(material)
+            prim["material"] = len(materials) - 1
+
+    gltf["samplers"] = [_SAMPLER]
+    gltf["images"] = images
+    gltf["textures"] = textures
+    if ktx2:
+        used = gltf.setdefault("extensionsUsed", [])
+        if _BASISU not in used:
+            used.append(_BASISU)
+
+    body = json.dumps(gltf, separators=(",", ":"), ensure_ascii=False).encode()
+    body += b" " * (-len(body) % 4)
+    chunk = len(body).to_bytes(4, "little") + b"JSON" + body
+    total = 12 + len(chunk) + len(rest)
+    return glb[:8] + total.to_bytes(4, "little") + chunk + rest
 
 
 @dataclass(frozen=True)
@@ -463,6 +583,10 @@ class GlbWritten:
     angular_rad: float
     step: int
     triangles: list[int]
+    #: part name -> the texture it was given; a part missing here is flat.
+    textured: dict[str, scenery_textures.TextureChoice] = field(
+        default_factory=dict
+    )
 
     def tessellation(self) -> dict[str, float]:
         """The tolerances actually used, for ``report.json``."""
@@ -482,6 +606,8 @@ def _glb_for(
     gzip_cap: int = GZIP_CAP_BYTES,
     raw_cap: int | None = None,
     ladder: tuple[tuple[float, float], ...] | None = None,
+    textures: dict[str, scenery_textures.TextureChoice] | None = None,
+    ktx2: bool = False,
 ) -> GlbWritten:
     """Export *parts* to one GLB at *out* within the size budget.
 
@@ -490,7 +616,8 @@ def _glb_for(
     preset's) in turn and keeps the first GLB within *gzip_cap* (and
     *raw_cap*, the on-disk size, when given); raises ``ValueError`` when
     even the coarsest is too big. A finer preset therefore never breaks
-    a budget: it just falls further down the ladder.
+    a budget: it just falls further down the ladder. The caps measure
+    the GLB alone: UVs count, the shared textures it references do not.
     """
     if ladder is None:
         ladder = detail.resolve_scenery(tail=TESS_TAIL).ladder
@@ -498,13 +625,15 @@ def _glb_for(
     raw = gz = 0
     for step, (fraction, angular) in enumerate(ladder):
         linear = max(diagonal * fraction, _TESS_MIN_LINEAR_MM)
-        triangles = _write_coloured_glb(parts, out, linear, angular)
+        triangles, applied = _write_coloured_glb(
+            parts, out, linear, angular, textures, ktx2=ktx2
+        )
         data = out.read_bytes()
         raw = len(data)
         gz = len(gzip.compress(data, compresslevel=9, mtime=0))
         if gz <= gzip_cap and (raw_cap is None or raw <= raw_cap):
             return GlbWritten(
-                raw, gz, linear, fraction, angular, step, triangles
+                raw, gz, linear, fraction, angular, step, triangles, applied
             )
     out.unlink(missing_ok=True)
     if raw_cap is not None and raw > raw_cap:
@@ -608,11 +737,17 @@ def generate(
     seed: int,
     max_models: int,
     tessellation: detail.SceneryTessellation | None = None,
+    textures: bool = True,
 ) -> GenerationResult:
     """Run the whole pipeline and write the outputs into *out_dir*.
 
     *tessellation* defaults to the server-wide detail preset with this
     command's coarsening tail.
+
+    With *textures*, walls, roofs and trunks are textured from the shared
+    set (:mod:`cad_mcp.scenery_textures`), which is written to
+    ``<out_dir>/textures/`` when any written model uses it. KTX2 needs
+    the ``ktx`` CLI; without it the GLBs reference the PNGs alone.
     """
     tess = tessellation or detail.resolve_scenery(tail=TESS_TAIL)
     result = GenerationResult(
@@ -636,6 +771,7 @@ def generate(
         return result
     history.append({"role": "assistant", "content": reply})
 
+    encoder = scenery_textures.find_encoder() if textures else None
     staged: dict[str, Path] = {}
     with tempfile.TemporaryDirectory(prefix="llm-cad-course-") as tmp:
         work = Path(tmp)
@@ -655,7 +791,13 @@ def generate(
                 continue
 
             outcome.parts = [
-                {"name": p.name, "colour": p.colour, "colourSource": p.colour_source}
+                {
+                    "name": p.name,
+                    "colour": p.colour,
+                    "colourSource": p.colour_source,
+                    "texture": None,
+                    "uv": None,
+                }
                 for p in plan.parts
             ]
             if not plan.parts:
@@ -677,8 +819,18 @@ def generate(
 
             filename = f"{plan.slug}.glb"
             glb = work / filename
+            choices = _texture_choices(plan) if textures else {}
+            if choices and result.textures is None:
+                result.textures = _texture_set(work / TEXTURE_DIR, encoder)
             try:
-                written = _glb_for(built, bboxes, glb, ladder=tess.ladder)
+                written = _glb_for(
+                    built,
+                    bboxes,
+                    glb,
+                    ladder=tess.ladder,
+                    textures=choices,
+                    ktx2=bool(result.textures and result.textures.ktx2),
+                )
             except ValueError as exc:
                 outcome.error = f"SizeCapExceeded: {exc}"
                 continue
@@ -690,19 +842,67 @@ def generate(
             outcome.tessellation = written.tessellation()
             for entry, count in zip(outcome.parts, written.triangles, strict=True):
                 entry["triangles"] = count
+                applied = written.textured.get(entry["name"])
+                if applied is not None:
+                    entry["texture"] = applied.texture
+                    entry["uv"] = applied.projection
             outcome.filename = filename
             staged[filename] = glb
 
-        _write_outputs(out_dir, result, staged)
+        textures_dir = work / TEXTURE_DIR if result.textures else None
+        _write_outputs(out_dir, result, staged, textures_dir=textures_dir)
     return result
 
 
+def _texture_set(
+    out: Path, encoder: scenery_textures.KtxEncoder | None
+) -> scenery_textures.TextureSet:
+    """Write the shared set once per run, before any GLB references it.
+
+    A KTX2 encoder that fails leaves the run on PNG: the GLBs are written
+    after this, so they never point at a ``.ktx2`` that does not exist.
+    """
+    try:
+        return scenery_textures.write_set(out, encoder)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        if encoder is None:
+            raise
+        shutil.rmtree(out, ignore_errors=True)
+        written = scenery_textures.write_set(out, None)
+        written.warning = f"KTX2 encoding failed, PNG only: {exc}"
+        return written
+
+
+def _texture_choices(plan: ModelPlan) -> dict[str, scenery_textures.TextureChoice]:
+    """Part name -> texture for every part of *plan* that has one."""
+    text = " ".join([plan.slug, plan.description, *(p.name for p in plan.parts)])
+    choices: dict[str, scenery_textures.TextureChoice] = {}
+    for part in plan.parts:
+        choice = scenery_textures.choose(part.name, part.colour, text)
+        if choice is not None:
+            choices[part.name] = choice
+    return choices
+
+
 def _write_outputs(
-    out_dir: Path, result: GenerationResult, staged: dict[str, Path]
+    out_dir: Path,
+    result: GenerationResult,
+    staged: dict[str, Path],
+    *,
+    textures_dir: Path | None = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for filename, src in staged.items():
         shutil.copyfile(src, safe_output_path(out_dir, filename))
+
+    # The shared set ships only when a written GLB references it.
+    if not any(p.get("texture") for o in result.written for p in o.parts):
+        result.textures = None
+    if result.textures is not None and textures_dir is not None:
+        dest = safe_output_path(out_dir, TEXTURE_DIR)
+        dest.mkdir(exist_ok=True)
+        for name in result.textures.files:
+            shutil.copyfile(textures_dir / name, safe_output_path(dest, name))
 
     if result.written:
         placements = [
@@ -724,6 +924,17 @@ def _write_outputs(
         "gzipCapBytes": GZIP_CAP_BYTES,
         "tessellation": result.tessellation,
         "planError": result.plan_error,
+        "textures": (
+            {
+                "dir": TEXTURE_DIR,
+                "ktx2": result.textures.ktx2,
+                "encoder": result.textures.encoder,
+                "warning": result.textures.warning,
+                "files": result.textures.files,
+            }
+            if result.textures
+            else None
+        ),
         "models": [
             {
                 "modelId": o.model_id,

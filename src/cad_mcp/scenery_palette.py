@@ -16,7 +16,10 @@ A part's colour is chosen in this order, and the source is recorded in
    material, backdrop);
 4. ``fallback`` -- a neutral weathered concrete.
 
-So no part is ever exported uncoloured.
+So no part is ever exported uncoloured. A wall, roof or trunk is then
+textured (SPEC 10.5 H9, :mod:`cad_mcp.scenery_textures`); its colour
+still picks the nearest texture family when nothing else names one, and
+is what the part falls back to when it cannot be textured.
 """
 from __future__ import annotations
 
