@@ -4,7 +4,9 @@ Two layers of containment:
 
 * **OS-enforced** (this module): wall-clock timeout, address-space cap,
   CPU-time cap, file-size cap, process-count cap, and a process-group
-  kill so nothing survives a timeout.  These are hard guarantees.
+  kill so nothing survives a timeout.  These are hard guarantees --
+  except the memory cap on macOS, which Darwin does not enforce and a
+  parent-side footprint watchdog holds instead, best-effort.
 * **In-process** (``_sandbox_policy``): filesystem confinement, network
   and process-creation blocks, and the import policy.  Defence in depth
   against accidents and casual misuse, not a hostile-code jail.
@@ -19,10 +21,13 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from cad_mcp import warm_worker
@@ -256,6 +261,143 @@ def _assign_windows_job(proc: subprocess.Popen[str], memory_bytes: int) -> Any:
         return None
 
 
+#: How often the macOS watchdog samples. A 128MB touched block takes tens
+#: of milliseconds to fill, so this sees a runaway loop within a block or
+#: two of the cap; sampling is one syscall, so the cost is negligible.
+_WATCHDOG_INTERVAL_S = 0.02
+
+FootprintReader = Callable[[int], "int | None"]
+
+
+def _footprint_reader() -> FootprintReader | None:
+    """How to read a worker's physical memory, where the rlimit is a lie.
+
+    Darwin accepts RLIMIT_AS/RLIMIT_DATA and then does not apply them
+    (SPEC N1, issue #38), so on macOS the cap is held from outside the
+    worker. Every other platform returns None: Linux enforces the
+    rlimits and Windows the Job Object, and a second, looser mechanism
+    there would only blur which one actually holds.
+
+    The figure is ``ri_phys_footprint`` from ``proc_pid_rusage`` --
+    what the kernel's own memory-pressure accounting and Activity
+    Monitor charge a process with. It counts compressed pages, which
+    resident size does not, and the compressor would otherwise hide a
+    bomb that fills pages with a constant.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        proc_pid_rusage = libc.proc_pid_rusage
+    except (OSError, AttributeError):
+        logger.warning(
+            "sandbox: proc_pid_rusage unavailable; on macOS this leaves "
+            "model code with no memory cap but the wall-clock timeout",
+            exc_info=True,
+        )
+        return None
+
+    class rusage_info_v2(ctypes.Structure):
+        _fields_ = [
+            ("ri_uuid", ctypes.c_uint8 * 16),
+            *(
+                (name, ctypes.c_uint64)
+                for name in (
+                    "ri_user_time",
+                    "ri_system_time",
+                    "ri_pkg_idle_wkups",
+                    "ri_interrupt_wkups",
+                    "ri_pageins",
+                    "ri_wired_size",
+                    "ri_resident_size",
+                    "ri_phys_footprint",
+                    "ri_proc_start_abstime",
+                    "ri_proc_exit_abstime",
+                    "ri_child_user_time",
+                    "ri_child_system_time",
+                    "ri_child_pkg_idle_wkups",
+                    "ri_child_interrupt_wkups",
+                    "ri_child_pageins",
+                    "ri_child_elapsed_abstime",
+                    "ri_diskio_bytesread",
+                    "ri_diskio_byteswritten",
+                )
+            ),
+        ]
+
+    RUSAGE_INFO_V2 = 2
+    proc_pid_rusage.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(rusage_info_v2),
+    ]
+    proc_pid_rusage.restype = ctypes.c_int
+
+    def read(pid: int) -> int | None:
+        info = rusage_info_v2()
+        if proc_pid_rusage(pid, RUSAGE_INFO_V2, ctypes.byref(info)) != 0:
+            return None
+        return int(info.ri_phys_footprint)
+
+    return read
+
+
+class _MemoryWatchdog:
+    """Kill a worker whose footprint passes its cap, from the parent.
+
+    Best-effort, not an OS guarantee: an allocation made between two
+    samples can overshoot the cap before the kill lands, and a single
+    allocation large enough to exhaust the host in under one interval is
+    beyond it. What it does guarantee is that model code cannot switch
+    it off -- it runs in the server process, not the interpreter the
+    code shares, so the in-process caveats of SPEC N1 do not apply.
+    """
+
+    def __init__(
+        self,
+        proc: subprocess.Popen[str],
+        limit_bytes: int,
+        read_footprint: FootprintReader,
+        *,
+        interval_s: float = _WATCHDOG_INTERVAL_S,
+    ) -> None:
+        self._proc = proc
+        self._limit = limit_bytes
+        self._read = read_footprint
+        self._interval = interval_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._watch, name=f"sandbox-memwatch-{proc.pid}", daemon=True
+        )
+        self.tripped = False
+        self.observed_bytes: int | None = None
+
+    def __enter__(self) -> _MemoryWatchdog:
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(self._interval):
+            footprint = self._read(self._proc.pid)
+            if footprint is None or footprint <= self._limit:
+                continue
+            self.observed_bytes = footprint
+            self.tripped = True
+            _kill_tree(self._proc)
+            return
+
+
 def _worker_env(out_brep: Path, out_result: Path) -> dict[str, str]:
     env = dict(os.environ)
     env["CAD_MCP_BREP_OUT"] = str(out_brep)
@@ -449,8 +591,15 @@ def run(
         windows_job = _assign_windows_job(proc, memory_bytes)
         job_payload = None
 
+    read_footprint = _footprint_reader()
+    watchdog = (
+        _MemoryWatchdog(proc, memory_bytes, read_footprint)
+        if read_footprint is not None
+        else contextlib.nullcontext()
+    )
     try:
-        stdout, stderr = proc.communicate(job_payload, timeout=timeout)
+        with watchdog:
+            stdout, stderr = proc.communicate(job_payload, timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -471,6 +620,19 @@ def run(
             import ctypes
 
             ctypes.WinDLL("kernel32").CloseHandle(windows_job)
+
+    if isinstance(watchdog, _MemoryWatchdog) and watchdog.tripped:
+        mb = memory_bytes // (1024 * 1024)
+        seen = (watchdog.observed_bytes or 0) // (1024 * 1024)
+        return SandboxResult(
+            ok=False,
+            error_type="MemoryError",
+            message=(
+                f"Code exceeded the {mb}MB memory limit "
+                f"(reached {seen}MB) and was stopped."
+            ),
+            hint="Reduce mesh density, tessellation tolerance, or model size.",
+        )
 
     stdout = (stdout or "").strip()
     stderr = (stderr or "").strip()
