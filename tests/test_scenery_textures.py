@@ -332,3 +332,50 @@ def test_real_encoder_writes_zstd_uastc_with_a_mip_chain(tmp_path: Path) -> None
                 bark += len(data)
     assert bark <= st.BARK_BUDGET_BYTES
     assert result.ktx2
+
+
+# ----------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------
+
+
+def test_generate_textures_writes_the_shared_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ktx: Path
+) -> None:
+    from cad_mcp import cli
+
+    monkeypatch.setenv("LLM_CAD_KTX", str(fake_ktx))
+    out = tmp_path / "textures"
+    assert cli.main(["generate-textures", "--out", str(out)]) == cli.EXIT_OK
+    assert (out / "SOURCES.json").is_file()
+    assert (out / "bark_birch.ktx2").is_file()
+
+    assert (
+        cli.main(["generate-textures", "--out", str(tmp_path / "p"), "--png-only"]) == 0
+    )
+    assert not list((tmp_path / "p").glob("*.ktx2"))
+
+
+def test_generate_course_can_opt_out_of_textures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cad_mcp import cli, course_gen
+
+    seen: dict[str, object] = {}
+
+    def fake_generate(*args: object, **kwargs: object) -> course_gen.GenerationResult:
+        seen.update(kwargs)
+        return course_gen.GenerationResult("1", "m", 0, 1, "sha")
+
+    monkeypatch.setattr(course_gen, "generate", fake_generate)
+    course = Path(__file__).parent / "fixtures" / "rownative-course-1.json"
+    argv = ["generate-course", "--course-json", str(course), "--out", str(tmp_path)]
+
+    class Client:
+        def complete(self, *a: object, **k: object) -> str:
+            raise AssertionError("not called")
+
+    cli.main([*argv, "--no-textures"], client=Client())  # type: ignore[arg-type]
+    assert seen["textures"] is False
+    cli.main(argv, client=Client())  # type: ignore[arg-type]
+    assert seen["textures"] is True
