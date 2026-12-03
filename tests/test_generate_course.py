@@ -412,8 +412,13 @@ def test_same_seed_gives_identical_bytes(
     two_runs: tuple[Path, Path, StubClient],
 ) -> None:
     a, b, _ = two_runs
-    names = sorted(str(p.relative_to(a)) for p in a.rglob("*") if p.is_file())
-    assert names == sorted(str(p.relative_to(b)) for p in b.rglob("*") if p.is_file())
+
+    def files(root: Path) -> list[str]:
+        found = (p for p in root.rglob("*") if p.is_file())
+        return sorted(p.relative_to(root).as_posix() for p in found)
+
+    names = files(a)
+    assert names == files(b)
     assert "textures/SOURCES.json" in names
     for name in names:
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
