@@ -119,6 +119,17 @@ affects. Defaults are the ones in the code, not aspirations.
 | `CAD_MCP_GEOMETRY_ISOLATION` | `1` | `0` runs OCP in the server process again. A debugging escape hatch, not a supported mode: a kernel fault then takes the server with it. |
 | `CAD_MCP_GEOMETRY_TIMEOUT_S` | `120` | Wall-clock limit for one geometry operation (tessellate, measure, STEP export). |
 
+### Mesh detail (SPEC §6.1)
+
+| Variable | Default | Description |
+|---|---|---|
+| `CAD_MCP_DETAIL` | `high` | Server-wide mesh detail preset: `low`, `medium`, `high` or `ultra`. Applies to `render_views`, `validate_mesh`, `export_model`, `gen_ai_mesh`'s default polycount, and the `llm-cad` commands. `medium` reproduces the output from before presets existed. |
+| `CAD_MCP_TESS_LINEAR` | (preset) | Linear deflection in mm for the MCP tools (min 0.01). Ignored when a call names its own `detail`. |
+| `CAD_MCP_TESS_ANGULAR` | (preset) | Angular deflection in radians for the MCP tools (0.02-1.6). Ignored when a call names its own `detail`. |
+
+See [Mesh detail](#mesh-detail) for the presets and how they interact with the
+size budgets.
+
 ### Rendering
 
 | Variable | Default | Description |
@@ -161,11 +172,11 @@ guaranteed.
 |------|-------------|
 | `ping` | Connectivity check. Returns `pong`. |
 | `execute_cad` | Run CadQuery Python code in a sandbox. Assign result to `result`. |
-| `render_views` | Render multi-angle PNG preview (front/right/top/iso) |
-| `validate_mesh` | Check watertight, manifold, wall thickness, overhangs, PLA mass |
+| `render_views` | Render multi-angle PNG preview (front/right/top/iso) at a chosen mesh `detail` |
+| `validate_mesh` | Check watertight, manifold, wall thickness, overhangs, PLA mass at a chosen mesh `detail` |
 | `measure` | Numeric measurements: bbox, volume, face count, distance, clearance |
-| `export_model` | Export to STL, STEP, 3MF, or GLB (per-part + assembly) |
-| `gen_ai_mesh` | Generate organic 3D mesh via Meshy API (requires `MESHY_API_KEY`) |
+| `export_model` | Export to STL, STEP, 3MF, or GLB (per-part + assembly); mesh formats take `detail`, `tolerance`, `angular_tolerance` |
+| `gen_ai_mesh` | Generate organic 3D mesh via Meshy API (requires `MESHY_API_KEY`); `detail` sets the default `target_polycount` |
 | `create_part` | Add a named part to the assembly |
 | `set_active_part` | Switch which part `execute_cad` targets |
 | `position_part` | Set translation/rotation for a part |
@@ -189,6 +200,28 @@ guaranteed.
 | `cad://session/current/code` | Current model source code |
 | `cad://examples/{name}` | Curated examples: bracket, enclosure, flange, pipe_clamp, phone_stand, threaded_cap, gear, desk_organizer |
 
+## Mesh detail
+
+Every mesh is a tessellation of the exact B-rep, and its density is set by a
+preset or by explicit tolerances. An explicit `tolerance` (linear, mm) or
+`angular_tolerance` (radians) always wins over the preset.
+
+| `detail` | Tools: linear / angular | `llm-cad`: linear (fraction of bbox diagonal) / angular | `gen_ai_mesh` polycount |
+|---|---|---|---|
+| `low` | 0.2 mm / 0.2 rad | 0.004 / 0.8 rad | 2000 |
+| `medium` | 0.1 mm / 0.1 rad | 0.002 / 0.5 rad | 4000 |
+| `high` (default) | 0.05 mm / 0.05 rad | 0.001 / 0.2 rad | 10000 |
+| `ultra` | 0.02 mm / 0.03 rad | 0.0005 / 0.1 rad | 20000 |
+
+`medium` is byte-identical to the output from before presets existed. A linear
+deflection under 0.01 mm or an angular one outside 0.02-1.6 rad is refused with
+a structured `DetailError`. The size budgets still win for scenery: a GLB that
+is over budget falls back down a ladder of coarser steps (the coarser presets,
+then the old steps) and `report.json` records the step and triangle counts
+actually used. `gen_ai_mesh` caps `target_polycount` at the sewing limit,
+`CAD_MCP_MAX_SEW_TRIS` (20000), because a denser mesh is simplified back to it
+before it becomes a B-rep.
+
 ## Headless course generation
 
 `llm-cad generate-course` builds scenery for one rownative course with no MCP
@@ -199,7 +232,8 @@ Actions.
 export LLM_CAD_MODEL_API_KEY=...        # required; never printed
 uv run llm-cad generate-course \
   --course-json course-1.json --out out/ \
-  [--model <id>] [--seed 0] [--max-models 3]
+  [--model <id>] [--seed 0] [--max-models 3] \
+  [--detail high] [--tess-linear 0.001] [--tess-angular 0.2]
 ```
 
 It writes `<slug>.glb` per model (each at most 500 KB gzipped, every part
@@ -207,7 +241,10 @@ flat-coloured from virtualrow's scenery palette, with defaults by part name and
 role when the model gives no colour), `placements.json`
 (`modelId`, `filename`, `distanceAlongRouteMeters`, `bankSide`,
 `lateralOffsetMeters`, `orientationDegrees`, `scale`) and `report.json` (model,
-seed, llm-cad git SHA, per-GLB sizes, failures). The exit code is 0 when at
+seed, llm-cad git SHA, mesh detail, per-GLB sizes and tolerances used, triangles
+per part, failures). `--detail` picks a [mesh detail](#mesh-detail) preset
+(default `high`, which gives a cylinder about 32 segments rather than 13);
+`--tess-linear` and `--tess-angular` override it. The exit code is 0 when at
 least one GLB was written, 1 when nothing usable came out, and 2 when the run
 could not start (for example no API key), in which case nothing is written.
 The key picks the provider. An Anthropic key (`sk-ant-...`) calls Claude
@@ -225,7 +262,8 @@ silhouettes, `m01`..`m09`, from the `mountains/` prompt bundle in
 
 ```bash
 uv run llm-cad generate-mountain-kit --out out/ \
-  [--model <id>] [--seed 0] [--only m01,m02] [--stub]
+  [--model <id>] [--seed 0] [--only m01,m02] [--stub] \
+  [--detail high] [--tess-linear 0.001] [--tess-angular 0.2]
 ```
 
 Each model is written as `<id>.glb` (LOD0 ridge card, at most 450 KB on disk
@@ -234,7 +272,8 @@ and 500 KB gzipped) and `<id>.lod1.glb` (LOD1 silhouette plane, at most
 `LICENSES.md` fragment. Each model's seed is a hash of `--seed` and its id, so
 `m01` keeps its silhouette across runs. `--stub` writes placeholder GLBs with
 no key and no model call, for offline pipeline tests. Key, provider, default
-model and exit codes are as for `generate-course`; see SPEC §10.6.
+model, mesh detail flags and exit codes are as for `generate-course`; see SPEC
+§10.6.
 
 ## Development
 
