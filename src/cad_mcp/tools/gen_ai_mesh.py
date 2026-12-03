@@ -7,7 +7,8 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import Context, MCPServer
 
-from cad_mcp import meshy, session
+from cad_mcp import detail as mesh_detail
+from cad_mcp import mesh_to_brep, meshy, session
 from cad_mcp._logging import logged_tool
 from cad_mcp.envelope import fail, ok
 from cad_mcp.mesh_to_brep import glb_to_brep
@@ -22,9 +23,10 @@ def register(mcp: MCPServer) -> None:
         negative_prompt: str = "",
         art_style: str = "realistic",
         topology: str = "triangle",
-        target_polycount: int = 4000,
+        target_polycount: int | None = None,
         refine: bool = False,
         ai_model: str = "latest",
+        detail: str | None = None,
         ctx: Context | None = None,
     ) -> str:
         """Generate a 3D mesh from a text description using the Meshy API.
@@ -44,21 +46,37 @@ def register(mcp: MCPServer) -> None:
             negative_prompt: Things to avoid in the generation.
             art_style: "realistic" or "sculpture".
             topology: "triangle" or "quad".
-            target_polycount: Target polygon count (100-15000, default 4000).
+            target_polycount: Target polygon count (100-20000). Default
+                    from ``detail``: low 2000, medium 4000, high 10000,
+                    ultra 20000. The ceiling is the sewing limit
+                    (``CAD_MCP_MAX_SEW_TRIS``): a denser mesh is
+                    simplified back to it before it becomes a B-rep.
             refine: If True, run a second pass to add textures (slower).
             ai_model: Meshy model version ("latest", "meshy-7", etc.).
+            detail: Mesh detail preset (``low``, ``medium``, ``high``,
+                    ``ultra``) that picks the default target_polycount.
 
         Returns:
             JSON report with task_id, mesh stats, and thumbnail URL on
             success; structured error on failure.
         """
-        # The docstring has always said 100-15000; the code never
-        # enforced it (CAD-028).
-        if not 100 <= target_polycount <= 15000:
+        try:
+            preset_polycount = mesh_detail.target_polycount(detail)
+        except mesh_detail.DetailError as exc:
+            return fail("DetailError", str(exc), hint=exc.hint)
+        ceiling = mesh_to_brep.MAX_SEW_TRIANGLES
+        if target_polycount is None:
+            target_polycount = min(preset_polycount, ceiling)
+        # The docstring always stated a range; the code never enforced
+        # it (CAD-028). The ceiling is the sewing budget: Meshy will
+        # build up to 300k faces when remeshing, but mesh_to_brep
+        # simplifies anything above MAX_SEW_TRIANGLES back down, so a
+        # larger request only costs generation time (issue #53).
+        if not 100 <= target_polycount <= ceiling:
             return fail(
                 "ValueError",
                 f"target_polycount {target_polycount} is out of range.",
-                hint="Use a value between 100 and 15000.",
+                hint=f"Use a value between 100 and {ceiling}.",
             )
         if art_style not in ("realistic", "sculpture"):
             return fail(

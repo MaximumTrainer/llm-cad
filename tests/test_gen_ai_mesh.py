@@ -730,8 +730,9 @@ class TestRetry:
 class TestSewBudget:
     @pytest.mark.anyio
     async def test_target_polycount_range_is_enforced(self) -> None:
-        """The docstring said 100-15000; the code never checked."""
-        for bad in (1, 99, 15001, 500_000):
+        """The range is 100 to the sewing ceiling (issue #53 raised it from
+        15000); the docstring used to say so and the code never checked."""
+        for bad in (1, 99, 20001, 500_000):
             payload = flat(
                 await mcp.call_tool(
                     "gen_ai_mesh",

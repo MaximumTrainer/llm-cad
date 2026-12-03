@@ -102,6 +102,11 @@ Call `export_model` with the requested format(s):
 - `3mf` for modern slicers with metadata.
 - `glb` for web/AR viewers.
 
+Mesh formats are tessellated at `detail="high"` by default. Pass
+`detail="ultra"` (or a smaller `angular_tolerance`, in radians) when
+curved surfaces must look smooth, or `detail="low"` for a smaller file.
+Validate and render at the same `detail` you export at.
+
 Report the file path and size to the user.
 
 ## Multi-part designs (assemblies)

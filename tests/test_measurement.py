@@ -211,12 +211,17 @@ def test_a_flat_bottomed_part_has_no_overhangs() -> None:
 
 def test_bed_tolerance_derives_from_tessellation_tolerance() -> None:
     """It was a magic 0.1 with no relation to the mesh resolution."""
-    from cad_mcp.render import TESS_LINEAR
+    from cad_mcp import detail
 
     overhangs = validate.validate(_brep(CUBE_ON_BED))["overhangs"]
     assert overhangs["bed_tolerance_mm"] == pytest.approx(
-        TESS_LINEAR * 2.0
+        detail.resolve().linear * 2.0
     )
+    # And it follows the deflection the caller asked for (issue #53).
+    coarse = validate.validate(
+        _brep(CUBE_ON_BED), tessellation=detail.resolve("low")
+    )["overhangs"]
+    assert coarse["bed_tolerance_mm"] == pytest.approx(0.2 * 2.0)
 
 
 def test_overhang_angle_convention_is_documented() -> None:

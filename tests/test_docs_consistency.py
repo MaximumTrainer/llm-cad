@@ -219,3 +219,26 @@ def test_the_landing_page_tool_count_matches_reality() -> None:
         f"docs/index.html advertises {stated.group(1)} MCP tools, "
         f"but {len(tool_names())} are registered"
     )
+
+
+def test_mesh_detail_presets_agree_between_docs_and_code() -> None:
+    """Issue #53: the preset numbers are stated in SPEC §6.1 and README."""
+    from cad_mcp import detail
+
+    for preset in detail.PRESETS:
+        linear, angular = detail.mcp_preset(preset)
+        fraction, scenery_angular = detail.scenery_preset(preset)
+        polycount = detail.target_polycount(preset)
+        spec_row = next(
+            line for line in SPEC.splitlines() if line.startswith(f"| `{preset}`")
+        )
+        readme_row = next(
+            line for line in README.splitlines() if line.startswith(f"| `{preset}`")
+        )
+        for row in (spec_row, readme_row):
+            for value in (linear, angular, fraction, scenery_angular, polycount):
+                assert f"{value}" in row, (preset, value, row)
+    for env in (detail.DETAIL_ENV, detail.LINEAR_ENV, detail.ANGULAR_ENV):
+        assert f"`{env}`" in README, env
+        assert f"<code>{env}</code>" in SITE["docs/guide.html"], env
+    assert f"`{detail.DEFAULT_PRESET}` (default)" in SPEC
