@@ -20,29 +20,14 @@ import pytest
 from cad_mcp import scenery_textures as st
 from cad_mcp import scenery_uv
 
+from .ktx_fake import make_fake_ktx
+
 KTX2_MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
-
-FAKE_KTX = """\
-#!/usr/bin/env python3
-import sys
-if "--version" in sys.argv:
-    print("ktx version: fake-1.0")
-    sys.exit(0)
-with open(sys.argv[0] + ".log", "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\\n")
-src, dst = sys.argv[-2], sys.argv[-1]
-with open(src, "rb") as f, open(dst, "wb") as g:
-    g.write(b"\\xabKTX 20\\xbb\\r\\n\\x1a\\n" + f.read())
-"""
-
 
 @pytest.fixture
 def fake_ktx(tmp_path: Path) -> Path:
-    path = tmp_path / "bin" / "ktx"
-    path.parent.mkdir()
-    path.write_text(FAKE_KTX, encoding="utf-8")
-    path.chmod(0o755)
-    return path
+    exe, _ = make_fake_ktx(tmp_path / "bin")
+    return exe
 
 
 # ----------------------------------------------------------------------
@@ -277,7 +262,7 @@ def test_write_set_encodes_uastc_mipmapped_ktx2(
     for name in st.TEXTURES:
         assert (tmp_path / "t" / f"{name}.ktx2").read_bytes()[:12] == KTX2_MAGIC
 
-    calls = Path(str(fake_ktx) + ".log").read_text().splitlines()
+    calls = (fake_ktx.parent / "ktx.log").read_text().splitlines()
     albedo = next(c for c in calls if c.endswith("wall_brick.ktx2"))
     normal = next(c for c in calls if c.endswith("wall_brick_normal.ktx2"))
     for call in (albedo, normal):

@@ -25,6 +25,8 @@ from cad_mcp.llm_client import (
     OpenAICompatibleClient,
 )
 
+from .ktx_fake import make_fake_ktx
+
 FIXTURE = Path(__file__).parent / "fixtures" / "rownative-course-1.json"
 
 BOATHOUSE_WALLS = (
@@ -518,29 +520,11 @@ def textured_run(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Path:
     base = tmp_path_factory.mktemp("textured-course")
-    fake = base / "bin" / "ktx"
-    fake.parent.mkdir()
-    fake.write_text(FAKE_KTX, encoding="utf-8")
-    fake.chmod(0o755)
+    fake, _ = make_fake_ktx(base / "bin")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("LLM_CAD_KTX", str(fake))
         assert _run(base / "out", StubClient(TEXTURED_PLAN)) == cli.EXIT_OK
     return base / "out"
-
-
-#: A stand-in for KhronosGroup's ``ktx`` CLI: writes the KTX2 identifier
-#: and then the source PNG, so the pipeline's wiring can be tested where
-#: the real encoder is not installed.
-FAKE_KTX = """\
-#!/usr/bin/env python3
-import sys
-if "--version" in sys.argv:
-    print("ktx version: fake-1.0")
-    sys.exit(0)
-src, dst = sys.argv[-2], sys.argv[-1]
-with open(src, "rb") as f, open(dst, "wb") as g:
-    g.write(b"\\xabKTX 20\\xbb\\r\\n\\x1a\\n" + f.read())
-"""
 
 
 @pytest.mark.geometry
