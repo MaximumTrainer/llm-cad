@@ -294,6 +294,13 @@ def validate(
 
     tri_mesh = trimesh.Trimesh(vertices=verts, faces=faces_arr)
     tri_mesh.merge_vertices()
+    # OCCT closes a vertex blend (three fillets meeting at a box corner)
+    # with zero-area triangles at the pole. Once their vertices merge they
+    # are slivers with a repeated corner, and each leaves an edge with one
+    # face -- so every filleted corner read as "not watertight" (issue
+    # #57). They carry no surface; dropping them is not a repair.
+    tri_mesh.update_faces(tri_mesh.nondegenerate_faces())
+    tri_mesh.remove_unreferenced_vertices()
     tri_mesh.fix_normals()
     watertight = bool(tri_mesh.is_watertight)
 

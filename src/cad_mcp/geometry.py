@@ -395,6 +395,33 @@ def tessellate(
     return verts, faces
 
 
+def fillet_edges(
+    brep_path: Path,
+    brep_out: Path,
+    fraction: float,
+    divisors: tuple[int, ...] = (1, 2, 4),
+) -> float:
+    """Round every edge of *brep_path* into *brep_out*, out of process.
+
+    The radius is *fraction* of the shape's bounding-box diagonal, halved
+    and quartered when OCCT cannot fit it. Returns the radius used, or
+    ``0.0`` when no radius fitted -- *brep_out* is then not written and
+    the caller keeps the unrounded shape. A kernel crash is reported as
+    ``0.0`` too: a fillet is an embellishment, never worth a failed part.
+    """
+    try:
+        result = call(
+            "fillet_edges",
+            brep_path=str(brep_path),
+            brep_out=str(brep_out),
+            fraction=fraction,
+            divisors=list(divisors),
+        )
+    except GeometryKernelError:
+        return 0.0
+    return float(result.get("radius_mm", 0.0))
+
+
 def POOL_WORKDIR() -> Path:
     """A directory both processes can see."""
     import tempfile

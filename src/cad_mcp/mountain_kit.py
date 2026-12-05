@@ -374,7 +374,7 @@ def _build_lod(
             if not run.ok:
                 raise RuntimeError(f"{lod}/{part.name}: {run.format_for_llm()}")
             repaired = True
-        built.append((part.name, brep, part.colour))
+        built.append(course_gen.BuiltPart(part.name, brep, part.colour))
         bboxes.append(run.bbox)
     return built, bboxes, repaired
 

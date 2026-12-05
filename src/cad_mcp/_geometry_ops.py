@@ -349,3 +349,56 @@ def sew_mesh(args: dict[str, Any]) -> dict[str, Any]:
 
     BRepTools.Write_s(sew.SewedShape(), args["brep_out"])
     return {"brep_out": args["brep_out"], "faces": len(faces)}
+
+
+def fillet_edges(args: dict[str, Any]) -> dict[str, Any]:
+    """Round every edge of a B-rep and persist the result (issue #57 FR1).
+
+    The radius is ``fraction`` of the shape's bounding-box diagonal. OCCT
+    refuses a radius that does not fit the smallest feature, so each
+    smaller radius in ``divisors`` is tried in turn; a result is kept only
+    when the builder finished and the shape still checks valid, so a
+    fillet never trades a sound solid for a broken one. Returns the
+    radius used, or ``0.0`` (and writes nothing) when none fitted.
+    """
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    shape = load_shape(args["brep_path"])
+    box = Bnd_Box()
+    BRepBndLib.Add_s(shape, box)
+    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
+    diagonal = math.dist((xmin, ymin, zmin), (xmax, ymax, zmax))
+    base = diagonal * float(args["fraction"])
+
+    solids = TopExp_Explorer(shape, TopAbs_SOLID)
+    if not solids.More() or base <= 0:
+        return {"radius_mm": 0.0, "edges": 0}
+
+    for divisor in args.get("divisors", (1, 2, 4)):
+        radius = base / float(divisor)
+        maker = BRepFilletAPI_MakeFillet(shape)
+        edges = TopExp_Explorer(shape, TopAbs_EDGE)
+        count = 0
+        while edges.More():
+            maker.Add(radius, TopoDS.Edge_s(edges.Current()))
+            count += 1
+            edges.Next()
+        try:
+            maker.Build()
+        except Exception:  # OCCT raises Standard_Failure for a misfit
+            continue
+        if not maker.IsDone():
+            continue
+        result = maker.Shape()
+        if not BRepAlgoAPI_Check(result).IsValid():
+            continue
+        BRepTools.Write_s(result, args["brep_out"])
+        return {"radius_mm": radius, "edges": count}
+    return {"radius_mm": 0.0, "edges": 0}

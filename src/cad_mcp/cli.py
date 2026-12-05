@@ -174,6 +174,25 @@ def build_parser() -> argparse.ArgumentParser:
             "directory (default: walls, roofs and trunks are textured)"
         ),
     )
+    gen.add_argument(
+        "--no-critique",
+        dest="critique",
+        action="store_false",
+        help=(
+            "skip the self-critique round: no 4-view render back to the model, "
+            "no revision and no critique/ directory (default: one graded "
+            "revise round per model)"
+        ),
+    )
+    gen.add_argument(
+        "--no-shading",
+        dest="shading",
+        action="store_false",
+        help=(
+            "export flat baseColorFactor colours with no COLOR_0 (default: "
+            "colour baked per vertex with seeded jitter and ambient occlusion)"
+        ),
+    )
     _add_detail_flags(gen)
 
     kit = sub.add_parser(
@@ -315,6 +334,8 @@ def generate_course(args: argparse.Namespace, client: ModelClient | None = None)
         max_models=args.max_models,
         tessellation=tess,
         textures=args.textures,
+        critique=args.critique,
+        shading=args.shading,
     )
 
     for outcome in result.outcomes:

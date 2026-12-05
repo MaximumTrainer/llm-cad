@@ -139,6 +139,13 @@ def op_sew_mesh(args: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def op_fillet_edges(args: dict[str, Any]) -> dict[str, Any]:
+    from cad_mcp import _geometry_ops
+
+    result: dict[str, Any] = _geometry_ops.fillet_edges(args)
+    return result
+
+
 def op_ping(args: dict[str, Any]) -> dict[str, Any]:
     """Cheap liveness probe that still proves the kernel is loaded."""
     import cadquery as cq
@@ -153,6 +160,7 @@ OPS = {
     "measure": op_measure,
     "interference": op_interference,
     "sew_mesh": op_sew_mesh,
+    "fillet_edges": op_fillet_edges,
     "ping": op_ping,
 }
 

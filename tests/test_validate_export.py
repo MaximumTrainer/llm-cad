@@ -307,3 +307,18 @@ async def test_export_records_in_session() -> None:
     sess = session.get_or_create()
     assert len(sess.exports) == 1
     assert sess.exports[0]["format"] == "stl"
+
+
+def test_filleted_corners_are_watertight(tmp_path: Path) -> None:
+    """Three fillets meeting at a box corner close with zero-area pole
+    triangles; they must not read as open edges (issue #57 FR1)."""
+    import cadquery as cq
+
+    from cad_mcp import validate
+
+    brep = tmp_path / "rounded.brep"
+    cq.Workplane("XY").box(40, 30, 20).edges().fillet(3).val().exportBrep(str(brep))
+    report = validate.validate(brep)
+    assert report["watertight"] is True
+    assert report["manifold"] is True
+    assert report["volume_mm3"] > 0

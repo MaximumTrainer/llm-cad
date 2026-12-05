@@ -61,7 +61,69 @@ MAX_TOKENS = 8192
 _RETRY_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
 _RETRY_DELAYS_S = (2.0, 8.0)
 
-Message = dict[str, str]
+#: One conversation turn: ``{"role": ..., "content": ...}``. Content is
+#: text, or -- for the self-critique round, which shows the model its own
+#: render (issue #57 FR4) -- a list of provider-neutral blocks, each
+#: ``{"type": "text", "text": str}`` or ``{"type": "image", "media_type":
+#: "image/png", "data": <base64>}``. Each client translates the blocks to
+#: its provider's shape.
+Message = dict[str, Any]
+
+
+def text_block(text: str) -> dict[str, str]:
+    return {"type": "text", "text": text}
+
+
+def image_block(png_base64: str, media_type: str = "image/png") -> dict[str, str]:
+    return {"type": "image", "media_type": media_type, "data": png_base64}
+
+
+def text_of(message: Message) -> str:
+    """The text of a turn, whichever shape its content has."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(b.get("text", ""))
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+def _anthropic_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    blocks: list[dict[str, Any]] = []
+    for block in content:
+        if block.get("type") == "image":
+            blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": block["media_type"],
+                        "data": block["data"],
+                    },
+                }
+            )
+        else:
+            blocks.append({"type": "text", "text": block.get("text", "")})
+    return blocks
+
+
+def _openai_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    parts: list[dict[str, Any]] = []
+    for block in content:
+        if block.get("type") == "image":
+            url = f"data:{block['media_type']};base64,{block['data']}"
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        else:
+            parts.append({"type": "text", "text": block.get("text", "")})
+    return parts
 
 
 class ModelError(RuntimeError):
@@ -125,11 +187,11 @@ class AnthropicClient:
 
     def complete(self, messages: list[Message], *, model: str, seed: int) -> str:
         del seed  # not a Messages API parameter; see the class docstring
-        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        system = "\n\n".join(text_of(m) for m in messages if m["role"] == "system")
         conversation: list[BetaMessageParam] = [
             {
                 "role": "assistant" if m["role"] == "assistant" else "user",
-                "content": m["content"],
+                "content": _anthropic_content(m["content"]),
             }
             for m in messages
             if m["role"] != "system"
@@ -189,7 +251,9 @@ class OpenAICompatibleClient:
     def complete(self, messages: list[Message], *, model: str, seed: int) -> str:
         body: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": [
+                {**m, "content": _openai_content(m.get("content"))} for m in messages
+            ],
             "temperature": 0,
             "seed": seed,
             "max_tokens": MAX_TOKENS,
