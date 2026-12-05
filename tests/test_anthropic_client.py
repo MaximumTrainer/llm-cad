@@ -24,7 +24,9 @@ from cad_mcp.llm_client import (
     ModelError,
     OpenAICompatibleClient,
     default_model_for,
+    image_block,
     provider_for,
+    text_block,
 )
 
 KEY = "sk-ant-secret-123"
@@ -211,6 +213,31 @@ def test_sends_system_on_top_and_the_rest_unchanged() -> None:
     assert "seed" not in body and "temperature" not in body
     assert "server-side-fallback-2026-07-01" in request.headers["anthropic-beta"]
     assert request.headers["x-api-key"] == KEY
+
+
+def test_sends_a_render_as_a_base64_image_block() -> None:
+    """The self-critique round shows the model its own render (#57 FR4)."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return _sse_stream([{"type": "text", "text": "{}"}], "end_turn")
+
+    critique: Message = {
+        "role": "user",
+        "content": [image_block("QUJD"), text_block("Grade it.")],
+    }
+    _client(handler).complete([*CONVERSATION, critique], model="m", seed=0)
+    body = json.loads(seen[0].content)
+    assert body["messages"][-1]["content"] == [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"},
+        },
+        {"type": "text", "text": "Grade it."},
+    ]
+    # Earlier text turns still go through as plain strings.
+    assert body["messages"][0]["content"] == "Plan the course."
 
 
 def test_joins_only_the_text_blocks() -> None:
