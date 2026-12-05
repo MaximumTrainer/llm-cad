@@ -58,21 +58,27 @@ def course_runs(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
 def test_default_rounds_cylinders_and_stays_in_budget(
     course_runs: tuple[Path, Path],
 ) -> None:
-    """With no settings, posts and trunks have ~2.5x the segments."""
+    """With no settings the hero landmark gets ``high`` detail; every
+    other role is held at ``medium`` by the two-tier budget (#57 FR6)."""
     import gzip
 
-    from cad_mcp import course_gen
-
     default, medium = course_runs
-    # The reed bank is eight cylinders; triangle count scales with the
-    # number of segments around each one.
+    report = json.loads((default / "report.json").read_text())
+    by_slug = {m["slug"]: m for m in report["models"]}
+    hero = by_slug["lake-quinsig-boathouse"]
+    assert (hero["budgetTier"], hero["detail"]) == ("hero", "high")
+    assert hero["tessellation"]["angularRad"] == pytest.approx(0.2)
+    # The reed bank is eight cylinders on the standard tier: the same
+    # segments as an explicit --detail medium run, not 2.5x.
+    reeds = by_slug["reed-bank"]
+    assert (reeds["budgetTier"], reeds["detail"]) == ("standard", "medium")
     reeds_default = sum(_glb_triangles(default / "reed-bank.glb").values())
     reeds_medium = sum(_glb_triangles(medium / "reed-bank.glb").values())
-    assert reeds_default >= 2.4 * reeds_medium, (reeds_default, reeds_medium)
+    assert reeds_default == reeds_medium, (reeds_default, reeds_medium)
 
     for glb in default.glob("*.glb"):
         gz = len(gzip.compress(glb.read_bytes(), compresslevel=9, mtime=0))
-        assert gz <= course_gen.GZIP_CAP_BYTES, glb.name
+        assert gz <= by_slug[glb.stem]["gzipCapBytes"], glb.name
 
 
 @pytest.mark.geometry
