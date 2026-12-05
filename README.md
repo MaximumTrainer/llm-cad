@@ -233,16 +233,20 @@ export LLM_CAD_MODEL_API_KEY=...        # required; never printed
 uv run llm-cad generate-course \
   --course-json course-1.json --out out/ \
   [--model <id>] [--seed 0] [--max-models 3] [--no-textures] \
+  [--no-critique] [--no-shading] \
   [--detail high] [--tess-linear 0.001] [--tess-angular 0.2]
 ```
 
-It writes `<slug>.glb` per model (each at most 500 KB gzipped, every part
-coloured from virtualrow's scenery palette, with defaults by part name and
-role when the model gives no colour), `placements.json`
+It writes `<slug>.glb` per model (a hero landmark at most 1 200 KB gzipped at
+the requested detail, everything else at most 500 KB at no finer than
+`medium`; every part coloured from virtualrow's scenery palette, with defaults
+by part name and role when the model gives no colour), `placements.json`
 (`modelId`, `filename`, `distanceAlongRouteMeters`, `bankSide`,
-`lateralOffsetMeters`, `orientationDegrees`, `scale`) and `report.json` (model,
-seed, llm-cad git SHA, mesh detail, per-GLB sizes and tolerances used, triangles
-per part, failures). `--detail` picks a [mesh detail](#mesh-detail) preset
+`lateralOffsetMeters`, `orientationDegrees`, `scale`, and a per-instance `seed`
+for virtualrow's hue, rotation and scale wobble) and `report.json` (model,
+seed, llm-cad git SHA, mesh detail, per-GLB sizes, tier and tolerances used,
+triangles and fillet radius per part, the measured and graded rubric,
+failures). `--detail` picks a [mesh detail](#mesh-detail) preset
 (default `high`, which gives a cylinder about 32 segments rather than 13);
 `--tess-linear` and `--tess-angular` override it. The exit code is 0 when at
 least one GLB was written, 1 when nothing usable came out, and 2 when the run
@@ -253,6 +257,26 @@ calls an OpenAI-compatible `/chat/completions` endpoint, OpenRouter by default
 (`anthropic/claude-sonnet-5`); set `LLM_CAD_MODEL_BASE_URL` to use another.
 `LLM_CAD_MODEL_PROVIDER=anthropic|openai-compatible` overrides the choice. With
 the same model replies the output is byte-identical; see SPEC §10.5.
+
+Build-time visual quality, all at no runtime cost to virtualrow (issue #57):
+
+- **Fillets.** Every hero-landmark part, and every roof, eave, parapet and
+  coping, gets one edge-rounding pass (1% of the part's diagonal, smaller if
+  that does not fit). A fillet is the first thing dropped when a GLB is over
+  its cap.
+- **Vertex colour.** Colours are baked into `COLOR_0` (4 bytes a vertex) with
+  a seeded brightness jitter and ambient occlusion from the model's own
+  geometry, so walls stop looking like one paint chip and eaves shade the wall
+  under them. `--no-shading` gives the flat `baseColorFactor` GLBs instead.
+- **Lit windows.** A part the model marks `"lit": true` is emissive with
+  `KHR_materials_emissive_strength`, so it reads at dusk.
+- **Self-critique.** Each model's 4-view render goes back to the model with a
+  graded rubric for one revise round; the revision ships only if it builds and
+  fits. `critique/<slug>/` keeps `pre.png`, `post.png` and `rubric.json`, and
+  `report.json` carries a measured rubric (curved primitive, not a pure box,
+  roof overhang, plinth under tall buildings) for every model.
+  `scripts/compare_rubrics.py OLD/report.json NEW/report.json` fails when a
+  measured check regresses. `--no-critique` skips the round.
 
 Building walls, roofs and tree trunks are textured: they get `TEXCOORD_0` (in
 metres / 2.5) and a material that points at a shared texture set in

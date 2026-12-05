@@ -52,6 +52,26 @@ A perceptual-hash mismatch is a question, not a failure to silence.
 Never regenerate a golden to make a red test green without looking at
 the image.
 
+### Scenery critique renders (issue #57)
+
+`generate-course` renders each model's 4-view grid through
+`render_assembly` for its self-critique round, and the golden set lives
+in `tests/goldens/course/` (`<slug>.pre.png`, `<slug>.post.png`). A
+change to rendering, tessellation, fillets or the stub plan moves them:
+
+1. `uv run pytest tests/test_generate_course.py -k goldens -q`
+2. If it misses, open the new renders the failure names and the goldens
+   side by side.
+3. Only if the change is intended: `uv run python
+   scripts/refresh_course_goldens.py --write`, and say what changed.
+
+The rubric beside each render (`critique/<slug>/rubric.json`) has a
+measured half computed from the meshes. To regress-test a nightly
+scenery run across model releases, compare its `report.json` with the
+previous one: `uv run python scripts/compare_rubrics.py OLD NEW` exits 1
+when a measured check that passed now fails. Graded scores are the
+model marking its own work: read them as a trend, never gate on them.
+
 ## 5. Verify the MCP contract
 
 The tool must return `ImageContent` (base64 PNG) plus a text block.

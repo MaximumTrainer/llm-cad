@@ -394,13 +394,15 @@ no MCP tool and changes no tool's behaviour.
 ```
 llm-cad generate-course --course-json <path> --out <dir> [--model <id>] [--seed <int>] [--max-models 3]
                         [--detail low|medium|high|ultra] [--tess-linear <fraction>] [--tess-angular <rad>] [--no-textures]
+                        [--no-critique] [--no-shading]
 llm-cad generate-textures --out <dir> [--png-only]
 ```
 
 - H1: **Input.** The caller supplies the course file; nothing but the
   model call touches the network.
 - H2: **Model.** One call returns a JSON plan of at most `--max-models`
-  objects (code + placement). The key is read from `LLM_CAD_MODEL_API_KEY`,
+  objects (code + placement); the self-critique round (H11) adds one call
+  per model, and one more for a model it revises. The key is read from `LLM_CAD_MODEL_API_KEY`,
   sent only in the request's auth header, and never printed or written.
   An Anthropic key (`sk-ant-`, or `LLM_CAD_MODEL_PROVIDER=anthropic`) calls
   the Anthropic Messages API through the official `anthropic` SDK (default
@@ -414,30 +416,52 @@ llm-cad generate-textures --out <dir> [--png-only]
   structured error; a second failure fails that model only.
 - H4: **Output.** `<slug>.glb` per model; `placements.json`, an array of
   `{modelId, filename, distanceAlongRouteMeters, bankSide, lateralOffsetMeters,
-  orientationDegrees, scale}` with `modelId = r-<courseId>-<slug>` and
-  `bankSide` in `left|right|centre`, distance clamped onto the route; and
+  orientationDegrees, scale, seed}` with `modelId = r-<courseId>-<slug>` and
+  `bankSide` in `left|right|centre`, distance clamped onto the route, and
+  `seed` a 32-bit integer hashed (BLAKE2b) from the course id, the slug and
+  `--seed`, for virtualrow to derive per-instance hue, rotation and scale
+  wobble across repeated instances (llm-cad #57 FR5); and
   `report.json` with the model id, seed, llm-cad git SHA, per-GLB raw and
   gzipped bytes, each part's colour and texture, the texture set used,
   and every per-model failure. When any written part is textured (H9),
   also `textures/`, the shared texture set. Writes go through
   `cad_mcp.paths.safe_output_path`.
 - H5: **Size.** Tessellation scales with the model's bounding-box diagonal
-  (scenery is metres across), at the requested detail (§6.1). A GLB over
-  500 KB gzipped is retried down the coarsening ladder (D4), ending at the
-  old coarser step, then reported as a failure and not written. The cap
-  measures the GLB with its UVs; the shared textures are not in it.
+  (scenery is metres across). Two tiers by role (llm-cad #57 FR6): a
+  `hero-landmark` is tessellated at the requested detail (§6.1) with a
+  1 200 KB gzipped cap, virtualrow's high-quality rung; every other role
+  at most `medium` (a run already coarser keeps its own detail) with a
+  500 KB cap. A GLB over its cap is retried down the coarsening ladder
+  (D4), first with its fillets (H10) and then without, ending at the old
+  coarser step, then reported as a failure and not written. The cap
+  measures the GLB with its UVs and vertex colours; the shared textures
+  are not in it. `report.json` records each model's tier, detail and cap.
 - H6: **Exit codes.** `0`: at least one GLB written. `1`: nothing usable
   (`report.json` says why). `2`: could not start (missing key, unreadable
   course, bad arguments), and nothing is written.
 - H7: **Determinism.** Given the same model replies, all outputs are
   byte-identical across runs (N4 for the GLBs; rounded floats, fixed JSON
-  formatting and no timestamps or paths for the JSON). Provider-side
-  sampling with a pinned model and seed is best effort.
+  formatting and no timestamps or paths for the JSON; hashed, never
+  random, jitter and AO ray directions; the critique PNGs on a given
+  platform and render backend). Provider-side sampling with a pinned
+  model and seed is best effort.
 - H8: **Colour.** Every model is one or more parts, and every part is
   exported as its own GLB mesh with a PBR material (metallic 0, roughness
-  1). An untextured part has a flat `baseColorFactor`, matching
-  virtualrow's flat scenery kit; a textured part (H9) has a white factor
-  and the texture.
+  1). By default (llm-cad #57 FR2, FR3) every factor is white and the
+  colour is baked into `COLOR_0` (normalised unsigned-byte RGBA, 4 bytes
+  a vertex): the part's colour times a brightness jitter in [0.92, 1.08],
+  hashed (BLAKE2b) from the slug, the part name and the vertex's octant of
+  the part's bounding box, times ambient occlusion in [0.55, 1] from a
+  fixed Fibonacci fan of rays against the whole model (hits within 25% of
+  its diagonal, sampled per cell of a 1/64-diagonal grid and coarse normal
+  direction, against a coarse mesh of the unrounded parts). A textured
+  part (H9) has a white factor, the texture, and a `COLOR_0` of jitter and
+  AO alone. `--no-shading` exports the earlier shape instead: no
+  `COLOR_0`, and an untextured part's colour as a flat `baseColorFactor`,
+  matching virtualrow's flat scenery kit.
+  A part the model marks `"lit": true` (a lit window) also gets a warm
+  `emissiveFactor` and `KHR_materials_emissive_strength` 2.0, listed in
+  `extensionsUsed` but not required.
   A part's colour is the model's `#RRGGBB` when valid, else the first
   palette keyword in the part's name ("roof", "reeds", "parapet" ...),
   else the model's role default (hero landmark: clapboard `#C9BFA8`, bank
@@ -476,7 +500,46 @@ llm-cad generate-textures --out <dir> [--png-only]
   - `llm-cad generate-textures` writes the same set on its own, with no
     model call.
 
-Tests: `tests/test_generate_course.py` (model stubbed) and
+- H10: **Fillets** (llm-cad #57 FR1). Every part of a `hero-landmark`,
+  and every part named for a roof, eave, parapet or coping on any model,
+  gets one edge-rounding pass in the geometry worker (§7) after its code
+  runs: every edge, radius 1% of the part's bounding-box diagonal, then
+  half and a quarter of that when OCCT cannot fit it; a result is kept
+  only when it checks valid, otherwise the part ships unrounded. The model
+  is told not to write fillets itself. `report.json` gives each part's
+  `filletMm` (null when unrounded or when the fillet was dropped for size,
+  H5) and each model's `filleted`.
+- H11: **Self-critique** (llm-cad #57 FR4, FR8). Unless `--no-critique`
+  is given, each exported model's 4-view render (`render_assembly`,
+  front/right/top/iso, 800x600 PNG) goes back to the model as an image
+  with a graded rubric: silhouette variety, edge softness, material
+  contrast, distinguishable at 10 m / 50 m / 200 m, roof overhang, not a
+  plain box, each 1-5. The reply may carry a complete revised parts list:
+  one revise round, with no repair round of its own. The revision ships
+  only when every part builds and it fits the same budget (H5); a revised
+  model's render is graded once more. A failed critique or rejected
+  revision keeps the first export and is recorded, never a model failure.
+  Beside the GLBs, `critique/<slug>/` holds `pre.png`, `post.png` (when
+  revised) and `rubric.json`: the graded scores before and after, the
+  model's notes, and the measured rubric. The measured rubric is computed
+  from the meshes with no model in the loop, from each part's unrounded
+  B-rep, and is in `report.json` for every model, critique or not:
+  `curvedPrimitive`, `notPureBox`, `roofOverhang` (the roof past the walls
+  on its better horizontal axis), `plinth` (a building over 6 m stands on
+  a foundation or plinth part), `splitAtMaterialSeams` (a hero landmark
+  has more than one part), plus height, footprint, colour contrast and
+  fillet and lit counts. `scripts/compare_rubrics.py` fails when a check
+  that passed in an earlier run's `report.json` fails now; graded scores
+  are a trend and never gate.
+- H12: **Authoring rules** (llm-cad #57 FR7). The system prompt requires
+  the rules H11 measures: a hero landmark split at material seams, a
+  curved primitive in every model, no pure-box boathouse, a roof overhang
+  on every building, a separate foundation or plinth under a building over
+  6 m, and `"lit": true` on a window part that should glow.
+
+Tests: `tests/test_generate_course.py` (model stubbed; the critique
+renders are compared with the golden set in `tests/goldens/course/`,
+refreshed deliberately with `scripts/refresh_course_goldens.py`) and
 `tests/test_scenery_textures.py`.
 
 ### 10.6 Headless mountain kit (`llm-cad generate-mountain-kit`)
