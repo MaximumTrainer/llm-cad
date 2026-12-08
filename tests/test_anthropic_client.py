@@ -17,7 +17,11 @@ import pytest
 from cad_mcp import cli
 from cad_mcp.llm_client import (
     ANTHROPIC_DEFAULT_MODEL,
+    ANTHROPIC_FABLE_MODEL,
+    ANTHROPIC_OPUS_MODEL,
     DEFAULT_MODEL,
+    OPENROUTER_FABLE_MODEL,
+    OPENROUTER_OPUS_MODEL,
     PROVIDER_ENV,
     AnthropicClient,
     Message,
@@ -306,8 +310,8 @@ def test_provider_follows_the_key_unless_told(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv(PROVIDER_ENV, "bogus")
     with pytest.raises(ValueError, match=PROVIDER_ENV):
         provider_for("k")
-    assert default_model_for("anthropic") == ANTHROPIC_DEFAULT_MODEL
-    assert default_model_for("openai-compatible") == DEFAULT_MODEL
+    assert default_model_for("anthropic", "high") == ANTHROPIC_DEFAULT_MODEL
+    assert default_model_for("openai-compatible", "high") == DEFAULT_MODEL
 
 
 @pytest.mark.parametrize(
@@ -326,6 +330,7 @@ def test_cli_picks_the_client_and_default_model_from_the_key(
 ) -> None:
     monkeypatch.setenv("LLM_CAD_MODEL_API_KEY", key)
     monkeypatch.delenv(PROVIDER_ENV, raising=False)
+    monkeypatch.delenv("CAD_MCP_DETAIL", raising=False)
     seen: dict[str, Any] = {}
 
     def fake_generate(
@@ -348,6 +353,74 @@ def test_cli_picks_the_client_and_default_model_from_the_key(
     with pytest.raises(SystemExit):
         cli.generate_course(args)
     assert isinstance(seen["client"], client_type)
+    assert seen["model"] == model
+
+
+def test_default_model_follows_the_quality_tier() -> None:
+    """High and ultra detail default to Fable; low and medium to Opus."""
+    assert ANTHROPIC_FABLE_MODEL == "claude-fable-5-2"
+    assert ANTHROPIC_OPUS_MODEL == "claude-opus-5-5"
+    assert OPENROUTER_FABLE_MODEL == "anthropic/claude-fable-5.2"
+    assert OPENROUTER_OPUS_MODEL == "anthropic/claude-opus-5.5"
+    for preset in ("high", "ultra"):
+        assert default_model_for("anthropic", preset) == ANTHROPIC_FABLE_MODEL
+        assert default_model_for("openai-compatible", preset) == OPENROUTER_FABLE_MODEL
+    for preset in ("low", "medium"):
+        assert default_model_for("anthropic", preset) == ANTHROPIC_OPUS_MODEL
+        assert default_model_for("openai-compatible", preset) == OPENROUTER_OPUS_MODEL
+    # No preset named: the default preset (high), so Fable.
+    assert ANTHROPIC_DEFAULT_MODEL == ANTHROPIC_FABLE_MODEL
+    assert DEFAULT_MODEL == OPENROUTER_FABLE_MODEL
+
+
+@pytest.mark.parametrize("command", ["generate-course", "generate-mountain-kit"])
+@pytest.mark.parametrize(
+    ("flags", "env", "model"),
+    [
+        ([], None, ANTHROPIC_FABLE_MODEL),
+        (["--detail", "ultra"], None, ANTHROPIC_FABLE_MODEL),
+        (["--detail", "high"], None, ANTHROPIC_FABLE_MODEL),
+        (["--detail", "medium"], None, ANTHROPIC_OPUS_MODEL),
+        (["--detail", "low"], None, ANTHROPIC_OPUS_MODEL),
+        ([], "low", ANTHROPIC_OPUS_MODEL),
+        (["--detail", "ultra"], "low", ANTHROPIC_FABLE_MODEL),
+        (["--detail", "low", "--model", "m-pinned"], None, "m-pinned"),
+    ],
+)
+def test_cli_default_model_follows_detail(
+    command: str,
+    flags: list[str],
+    env: str | None,
+    model: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    monkeypatch.setenv("LLM_CAD_MODEL_API_KEY", "sk-ant-x")
+    monkeypatch.delenv(PROVIDER_ENV, raising=False)
+    if env is None:
+        monkeypatch.delenv("CAD_MCP_DETAIL", raising=False)
+    else:
+        monkeypatch.setenv("CAD_MCP_DETAIL", env)
+    seen: dict[str, Any] = {}
+
+    def fake_generate(*_: Any, model: str, **__: Any) -> Any:
+        seen["model"] = model
+        raise SystemExit(0)
+
+    if command == "generate-course":
+        monkeypatch.setattr(cli.course_gen, "load_course", lambda path: object())
+        monkeypatch.setattr(cli.course_gen, "generate", fake_generate)
+        argv = ["generate-course", "--course-json", str(tmp_path / "c.json")]
+        run = cli.generate_course
+    else:
+        monkeypatch.setattr(cli.mountain_kit, "generate", fake_generate)
+        argv = ["generate-mountain-kit"]
+        run = cli.generate_mountain_kit
+    args = cli.build_parser().parse_args(
+        [*argv, "--out", str(tmp_path / "o"), *flags]
+    )
+    with pytest.raises(SystemExit):
+        run(args)
     assert seen["model"] == model
 
 

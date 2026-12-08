@@ -252,9 +252,13 @@ failures). `--detail` picks a [mesh detail](#mesh-detail) preset
 least one GLB was written, 1 when nothing usable came out, and 2 when the run
 could not start (for example no API key), in which case nothing is written.
 The key picks the provider. An Anthropic key (`sk-ant-...`) calls Claude
-through the Anthropic Messages API, `claude-opus-5-5` by default. Any other key
-calls an OpenAI-compatible `/chat/completions` endpoint, OpenRouter by default
-(`anthropic/claude-sonnet-5`); set `LLM_CAD_MODEL_BASE_URL` to use another.
+through the Anthropic Messages API. Any other key calls an OpenAI-compatible
+`/chat/completions` endpoint, OpenRouter by default; set
+`LLM_CAD_MODEL_BASE_URL` to use another. Without `--model`, the detail preset
+picks the model: Claude Fable 5.2 at `high` (the default) and `ultra`
+(`claude-fable-5-2`, or `anthropic/claude-fable-5.2` on OpenRouter), and
+Claude Opus 5.5 at `low` and `medium` (`claude-opus-5-5`, or
+`anthropic/claude-opus-5.5`).
 `LLM_CAD_MODEL_PROVIDER=anthropic|openai-compatible` overrides the choice. With
 the same model replies the output is byte-identical; see SPEC §10.5.
 

@@ -405,12 +405,15 @@ llm-cad generate-textures --out <dir> [--png-only]
   per model, and one more for a model it revises. The key is read from `LLM_CAD_MODEL_API_KEY`,
   sent only in the request's auth header, and never printed or written.
   An Anthropic key (`sk-ant-`, or `LLM_CAD_MODEL_PROVIDER=anthropic`) calls
-  the Anthropic Messages API through the official `anthropic` SDK (default
-  model `claude-opus-5-5`, adaptive thinking at `high` effort, server-side
-  fallback on a policy decline; the API takes no `seed`). Any other key
-  makes an OpenAI-compatible `/chat/completions` call with `temperature=0`
-  and `seed`, base URL from `LLM_CAD_MODEL_BASE_URL` (default OpenRouter,
-  model `anthropic/claude-sonnet-5`).
+  the Anthropic Messages API through the official `anthropic` SDK (adaptive
+  thinking at `high` effort, server-side fallback on a policy decline; the
+  API takes no `seed`). Any other key makes an OpenAI-compatible
+  `/chat/completions` call with `temperature=0` and `seed`, base URL from
+  `LLM_CAD_MODEL_BASE_URL` (default OpenRouter). Without `--model` the
+  default model follows the `--detail` preset: Claude Fable 5.2 for `high`
+  and `ultra` (`claude-fable-5-2`; `anthropic/claude-fable-5.2` on
+  OpenRouter), Claude Opus 5.5 for `low` and `medium` (`claude-opus-5-5`;
+  `anthropic/claude-opus-5.5`).
 - H3: **Execution.** Every model's code runs through `sandbox.py`, exactly
   as `execute_cad` does (§7). A failure gets one repair call carrying the
   structured error; a second failure fails that model only.
@@ -565,8 +568,8 @@ llm-cad generate-mountain-kit --out <dir> [--model <id>] [--seed <int>] [--only 
 - K2: **Model.** One call per model returns `{"lod0": [parts], "lod1":
   [parts]}`: LOD0 is a 1-2 km ridge card of a few stepped layers, LOD1 a
   single silhouette plane at most 150 m deep with the same skyline. Key,
-  provider and default model are exactly as H2 (`claude-opus-5-5` with an
-  Anthropic key); `--model` overrides.
+  provider and default model are exactly as H2 (by `--detail`: Fable for
+  `high` and `ultra`, Opus for `low` and `medium`); `--model` overrides.
 - K3: **Execution.** As H3: every part runs through `sandbox.py`, with one
   repair call on failure. Each part's code is preceded by a one-line
   preamble importing `math`, `random` and `numpy` (`np`) and defining

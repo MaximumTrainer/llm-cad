@@ -36,10 +36,13 @@ from pathlib import Path
 
 from cad_mcp import course_gen, detail, mountain_kit, scenery_textures
 from cad_mcp.llm_client import (
-    ANTHROPIC_DEFAULT_MODEL,
+    ANTHROPIC_FABLE_MODEL,
+    ANTHROPIC_OPUS_MODEL,
     API_KEY_ENV,
-    DEFAULT_MODEL,
+    OPENROUTER_FABLE_MODEL,
+    OPENROUTER_OPUS_MODEL,
     PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI_COMPATIBLE,
     AnthropicClient,
     ModelClient,
     OpenAICompatibleClient,
@@ -147,8 +150,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="ID",
         help=(
-            f"model id (default: {ANTHROPIC_DEFAULT_MODEL} with an Anthropic key, "
-            f"else {DEFAULT_MODEL} via OpenRouter)"
+            f"model id (default: {ANTHROPIC_FABLE_MODEL} at --detail high or "
+            f"ultra, {ANTHROPIC_OPUS_MODEL} at low or medium, with an Anthropic "
+            f"key; else {OPENROUTER_FABLE_MODEL} or {OPENROUTER_OPUS_MODEL} "
+            "via OpenRouter)"
         ),
     )
     gen.add_argument(
@@ -219,8 +224,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="ID",
         help=(
-            f"model id (default: {ANTHROPIC_DEFAULT_MODEL} with an Anthropic key, "
-            f"else {DEFAULT_MODEL} via OpenRouter)"
+            f"model id (default: {ANTHROPIC_FABLE_MODEL} at --detail high or "
+            f"ultra, {ANTHROPIC_OPUS_MODEL} at low or medium, with an Anthropic "
+            f"key; else {OPENROUTER_FABLE_MODEL} or {OPENROUTER_OPUS_MODEL} "
+            "via OpenRouter)"
         ),
     )
     kit.add_argument(
@@ -281,13 +288,14 @@ def _id_list(text: str) -> list[str]:
 
 
 def _resolve_client(
-    args: argparse.Namespace, client: ModelClient | None
+    args: argparse.Namespace, client: ModelClient | None, preset: str
 ) -> ModelClient | None:
-    """The model client for a run, filling in ``args.model``; ``None``
-    (after printing why) when the run cannot start."""
+    """The model client for a run, filling in ``args.model`` from the
+    run's detail *preset* when it was not given; ``None`` (after printing
+    why) when the run cannot start."""
     if client is not None:
         if args.model is None:
-            args.model = DEFAULT_MODEL
+            args.model = default_model_for(PROVIDER_OPENAI_COMPATIBLE, preset)
         return client
     key = api_key_from_env()
     if key is None:
@@ -303,7 +311,7 @@ def _resolve_client(
         print(f"llm-cad: {exc}. Nothing was written.", file=sys.stderr)
         return None
     if args.model is None:
-        args.model = default_model_for(provider)
+        args.model = default_model_for(provider, preset)
     return (
         AnthropicClient(key)
         if provider == PROVIDER_ANTHROPIC
@@ -315,7 +323,7 @@ def generate_course(args: argparse.Namespace, client: ModelClient | None = None)
     tess = _scenery_tessellation(args, course_gen.TESS_TAIL)
     if tess is None:
         return EXIT_USAGE
-    client = _resolve_client(args, client)
+    client = _resolve_client(args, client, tess.preset)
     if client is None:
         return EXIT_USAGE
 
@@ -373,7 +381,7 @@ def generate_mountain_kit(
             bundle, args.out, seed=args.seed, only=args.only
         )
     else:
-        client = _resolve_client(args, client)
+        client = _resolve_client(args, client, tess.preset)
         if client is None:
             return EXIT_USAGE
         result = mountain_kit.generate(
