@@ -310,8 +310,8 @@ def test_provider_follows_the_key_unless_told(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv(PROVIDER_ENV, "bogus")
     with pytest.raises(ValueError, match=PROVIDER_ENV):
         provider_for("k")
-    assert default_model_for("anthropic") == ANTHROPIC_DEFAULT_MODEL
-    assert default_model_for("openai-compatible") == DEFAULT_MODEL
+    assert default_model_for("anthropic", "high") == ANTHROPIC_DEFAULT_MODEL
+    assert default_model_for("openai-compatible", "high") == DEFAULT_MODEL
 
 
 @pytest.mark.parametrize(
@@ -384,7 +384,7 @@ def test_default_model_follows_the_quality_tier() -> None:
         (["--detail", "low"], None, ANTHROPIC_OPUS_MODEL),
         ([], "low", ANTHROPIC_OPUS_MODEL),
         (["--detail", "ultra"], "low", ANTHROPIC_FABLE_MODEL),
-        (["--detail", "low", "--model", "claude-sonnet-5-5"], None, "claude-sonnet-5-5"),
+        (["--detail", "low", "--model", "m-pinned"], None, "m-pinned"),
     ],
 )
 def test_cli_default_model_follows_detail(

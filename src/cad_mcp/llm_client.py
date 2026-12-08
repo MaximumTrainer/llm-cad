@@ -34,12 +34,20 @@ PROVIDER_OPENAI_COMPATIBLE = "openai-compatible"
 PROVIDERS = (PROVIDER_ANTHROPIC, PROVIDER_OPENAI_COMPATIBLE)
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
-# The same default the live LLM tests use (tests/llm_harness.py): a model
-# that writes competent CadQuery. Callers that need reproducibility pin
-# --model explicitly anyway.
-DEFAULT_MODEL = "anthropic/claude-sonnet-5"
-# The Anthropic default: the current Opus.
-ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
+# The default model follows the run's quality tier, the --detail preset:
+# Claude Fable for `high` and `ultra` (the most capable model, for the
+# runs that ask for the most), Claude Opus for `low` and `medium`.
+# Callers that need reproducibility pin --model explicitly anyway.
+ANTHROPIC_FABLE_MODEL = "claude-fable-5-2"
+ANTHROPIC_OPUS_MODEL = "claude-opus-5-5"
+# The same models by their OpenRouter ids, for any other key.
+OPENROUTER_FABLE_MODEL = "anthropic/claude-fable-5.2"
+OPENROUTER_OPUS_MODEL = "anthropic/claude-opus-5.5"
+#: Detail presets whose default model is Fable; the rest get Opus.
+FABLE_PRESETS: Final = frozenset({"high", "ultra"})
+# The defaults at the default preset (`high`).
+DEFAULT_MODEL = OPENROUTER_FABLE_MODEL
+ANTHROPIC_DEFAULT_MODEL = ANTHROPIC_FABLE_MODEL
 # Room for adaptive thinking plus a CadQuery reply. High-effort thinking
 # on claude-opus-5-5 can burn most of a smaller budget before the first
 # JSON byte, so the mountain kit's lod0+lod1 payload kept hitting
@@ -158,8 +166,14 @@ def provider_for(api_key: str) -> str:
     )
 
 
-def default_model_for(provider: str) -> str:
-    return ANTHROPIC_DEFAULT_MODEL if provider == PROVIDER_ANTHROPIC else DEFAULT_MODEL
+def default_model_for(provider: str, preset: str) -> str:
+    """The model a run uses when ``--model`` is not given: Fable for the
+    ``high`` and ``ultra`` detail presets, Opus for ``low`` and ``medium``,
+    by its Messages API id or its OpenRouter id."""
+    fable = preset in FABLE_PRESETS
+    if provider == PROVIDER_ANTHROPIC:
+        return ANTHROPIC_FABLE_MODEL if fable else ANTHROPIC_OPUS_MODEL
+    return OPENROUTER_FABLE_MODEL if fable else OPENROUTER_OPUS_MODEL
 
 
 class AnthropicClient:
@@ -167,7 +181,7 @@ class AnthropicClient:
 
     System turns become the top-level ``system`` prompt; the rest of the
     conversation passes through unchanged. Thinking is adaptive (always on
-    for the current Opus) at ``high`` effort, and a policy decline falls
+    for the current Fable and Opus) at ``high`` effort, and a policy decline falls
     back server-side to the model's default fallback. The Messages API has
     no ``seed``, so *seed* is accepted for the protocol and not sent: as
     with any provider, byte-identical output is guaranteed for the
