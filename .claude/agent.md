@@ -94,7 +94,8 @@ improvements back so the other repositories get them too. See
 
 Project-local skills — `add-tool`, `spec-guard`, `sandbox-audit`,
 `render-check`, `pin-bump`, `release-check` — encode judgement that only
-makes sense here. Hooks enforce mechanically; skills guide judgement. Use
+makes sense here. `no-personal-data` keeps real names, emails, home-directory
+paths and host names out of issues, commits and PRs. Hooks enforce mechanically; skills guide judgement. Use
 both.
 
 ## 5. Git hooks for hygiene
