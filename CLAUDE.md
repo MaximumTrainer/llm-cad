@@ -36,6 +36,7 @@ The visual feedback loop is the product. Any change that makes renders slower th
 - `render-check` — any change to `render.py` or `render_views`
 - `pin-bump` — changing a cadquery/OCP/trimesh/manifold3d/mcp pin
 - `release-check` — before tagging
+- `no-personal-data` — before writing an issue, user story, commit message, PR title or comment: no real names, emails, home-directory paths or host names; roles and dated decisions instead
 
 Vendored from the shared catalogue, alongside them:
 - `outside-in-tdd` — driving a change acceptance-red → contract-red → unit-red → green
