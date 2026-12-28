@@ -3,7 +3,7 @@ name = "cad-mcp"
 version = "0.1.0"
 description = "MCP server that lets any LLM design 3D models from text via CadQuery"
 requires-python = ">=3.11"
-license = "GPL-3.0-or-later"
+license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     # Geometry kernel. Upper-bounded deliberately: CLAUDE.md warns that
