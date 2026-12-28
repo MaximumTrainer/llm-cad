@@ -531,3 +531,9 @@ This is the OCP shutdown segfault. In CI, either:
 ```bash
 uv run pytest -v 2>&1 | tee test_output.txt; grep -q "passed" test_output.txt
 ```
+
+## License
+
+cad-mcp is released under the [MIT licence](./LICENSE). That covers the code, prompts and documentation in this repository that are not attributed to someone else; third-party dependencies keep their own licences.
+
+The models, textures and `LICENSES.md` fragments that the generators write (`generate-course`, `generate-mountain-kit`, `generate-textures`) are outputs, not part of the program, and carry the licence their bundle or `textures/LICENSES.md` names (CC0-1.0 today), so virtualrow and others can ship them.
